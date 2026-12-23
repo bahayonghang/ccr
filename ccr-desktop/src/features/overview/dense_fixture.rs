@@ -530,7 +530,7 @@ fn write_native_preferences(root: &Path, spec: &NativePreferencesSpec) {
 mod tests {
     use super::*;
     use crate::features::overview::model::{heat_bucket, heat_thresholds};
-    use crate::runtime::insights::InsightsRequests;
+    use crate::runtime::insights::{InsightsRequests, data_status::UsageDataStatus};
     use ccr_app::runtime::{Completion, Platform, RequestKey, TaskEvent};
     use std::collections::BTreeSet;
 
@@ -600,11 +600,6 @@ mod tests {
             );
             assert!(report.sessions_indexed);
             assert!(report.session_count.is_some_and(|count| count > 0));
-            assert!(
-                !report.freshness.stale,
-                "fixture sync freshness should be fresh"
-            );
-
             if days == 90 {
                 let activity = report.activity.as_ref().expect("activity snapshot");
                 assert!(
@@ -642,6 +637,12 @@ mod tests {
                 assert!(activity.previous_7_days.sessions > 0);
             }
         }
+
+        let status = requests.read_usage_status().expect("usage data status");
+        assert!(
+            matches!(&status, UsageDataStatus::Known(reading) if !reading.stale),
+            "fixture sync should be fresh: {status:?}"
+        );
 
         let manifest_text = fs::read_to_string(&info.fixture_json).expect("read fixture.json");
         let manifest: serde_json::Value =

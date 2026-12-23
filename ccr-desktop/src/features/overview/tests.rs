@@ -8,7 +8,10 @@ use super::*;
 use crate::locales::Language;
 use crate::runtime::{
     ConfigSource, Services,
-    insights::{InsightsPaths, SessionScope, SyncFreshness, WorkbenchDay, WorkbenchPlatform},
+    insights::{
+        InsightsPaths, SessionScope, WorkbenchDay, WorkbenchPlatform,
+        data_status::{LastSuccess, UsageSyncReading},
+    },
 };
 use ccr_app::{
     runtime::RuntimeOwner,
@@ -41,14 +44,9 @@ impl Stage {
         }
     }
 
-    fn open(
-        &self,
-        cx: &mut TestAppContext,
-        width: f32,
-        height: f32,
-    ) -> (AnyWindowHandle, Entity<OverviewView>) {
+    fn services(&self) -> Services {
         let root = self.root.path();
-        let services = Services::new(
+        Services::new(
             self.owner.handle(),
             ConfigSource::Fixture {
                 profiles: root.join("profiles.toml"),
@@ -60,7 +58,24 @@ impl Stage {
             usage_root: root.join("missing-usage"),
             archive_db: root.join("missing-archive"),
             provider_home: root.join("home"),
-        });
+        })
+    }
+
+    fn open(
+        &self,
+        cx: &mut TestAppContext,
+        width: f32,
+        height: f32,
+    ) -> (AnyWindowHandle, Entity<OverviewView>) {
+        Self::open_with(self.services(), cx, width, height)
+    }
+
+    fn open_with(
+        services: Services,
+        cx: &mut TestAppContext,
+        width: f32,
+        height: f32,
+    ) -> (AnyWindowHandle, Entity<OverviewView>) {
         cx.update(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
@@ -225,13 +240,27 @@ fn report_fixture(activity: Option<HomeInsightsSnapshot>) -> WorkbenchReport {
             opencode: 0,
         })
         .collect(),
-        last_sync_at: Some("2026-11-06T02:04:00Z".into()),
-        freshness: SyncFreshness {
-            local: Some("11-06 02:04".into()),
-            stale: false,
-        },
         activity,
     }
+}
+
+/// 上次成功停在前一天、没有异常记录的过期状态。
+fn stale_status() -> UsageDataStatus {
+    UsageDataStatus::Known(UsageSyncReading {
+        last_success: LastSuccess::At("11-05 14:34".into()),
+        stale: true,
+        latest: None,
+    })
+}
+
+fn show_status(
+    view: &Entity<OverviewView>,
+    status: UsageDataStatus,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    view.update(cx, |this, cx| this.show_usage_status(status, cx));
+    window.render_frame(cx);
 }
 
 fn days(values: &[i64]) -> Vec<WorkbenchDay> {
@@ -334,31 +363,33 @@ fn chart_trims_to_one_day_before_the_first_record() {
 #[test]
 fn geometry_follows_the_viewport_and_the_shell_chrome() {
     let at = |width, height| Geometry::new(gpui_kit::size(px(width), px(height)));
-    // 1280×800：内容宽 1015 = 1280 − 216 侧栏 − 1 起始侧细线 − 48 内边距；
-    // 1015 × 0.24 = 243.6 收到下限 280，主列 1015 − 280 − 16 = 719。
+    // 1280×800：主列就是内容宽 1015 = 1280 − 216 侧栏 − 1 起始侧细线 − 48 内边距。
     let default = at(1280., 800.);
-    assert_eq!((default.rail_w, default.main_w), (280., 719.));
-    // 面板内宽 719 − 34 = 685，(685 − 28 − 104) / 53 = 10.4 → 10。
-    assert_eq!(default.heat_cell(), 10.);
+    assert_eq!((default.padding, default.main_w), (24., 1015.));
+    // 面板内宽 1015 − 34 = 981，(981 − 28 − 104) / 53 = 16.0 → 收到上限 14；余宽放不下摘要。
+    assert_eq!(default.heat_cell(), theme::HEATMAP_CELL_MAX);
     assert!(!default.summary_beside() && !default.heat_scrolls());
-    // 2000×1080：内容宽 1735，比例算出 416，收到上限 360；格子收到上限 14，摘要放到右侧。
+    // 2000×1080：内容宽 1735，摘要放到右侧。
     let wide = at(2000., 1080.);
-    assert_eq!((wide.rail_w, wide.main_w), (360., 1359.));
+    assert_eq!(wide.main_w, 1735.);
     assert_eq!(wide.heat_cell(), 14.);
     assert!(wide.summary_beside() && !wide.heat_scrolls());
-    // 比例落在上下限之间时取 8 的倍数：内容宽 1375 × 0.24 = 330 → 328。
-    assert_eq!(at(1640., 1000.).rail_w, 328.);
-    // 1040 宽：内容宽 775，主列 479 放不下最小格，网格在面板内横滚。
+    // 1040 宽：内容宽 775，(775 − 34 − 132) / 53 = 11.5 → 11，不再横滚。
     let tight = at(1040., 800.);
-    assert_eq!((tight.rail_w, tight.main_w), (280., 479.));
-    assert_eq!(tight.heat_cell(), theme::HEATMAP_CELL_MIN);
-    assert!(tight.heat_scrolls());
-    // 960×640：单列，内边距 16，主列就是内容宽。
+    assert!(!tight.stacked);
+    assert_eq!((tight.main_w, tight.heat_cell()), (775., 11.));
+    assert!(!tight.heat_scrolls());
+    // 960×640：洞察行与 KPI 堆叠，内边距 16。
     let narrow = at(960., 640.);
     assert!(narrow.stacked);
     assert_eq!((narrow.padding, narrow.main_w), (16., 743.));
     assert_eq!(narrow.heat_cell(), 10.);
     assert!(!narrow.summary_beside() && !narrow.heat_scrolls());
+    // 比窗口最小宽度还窄时放不下最小格，网格在面板内横滚。
+    let cramped = at(760., 800.);
+    assert_eq!(cramped.main_w, 543.);
+    assert_eq!(cramped.heat_cell(), theme::HEATMAP_CELL_MIN);
+    assert!(cramped.heat_scrolls());
 }
 
 #[test]
@@ -436,13 +467,7 @@ fn leaders_rank_real_requests_and_shorten_project_paths() {
 
 #[test]
 fn read_model_builds_complete_english_and_chinese_projections() {
-    let report = WorkbenchReport {
-        freshness: SyncFreshness {
-            local: Some("11-05 14:34".into()),
-            stale: true,
-        },
-        ..report_fixture(Some(activity_fixture()))
-    };
+    let report = report_fixture(Some(activity_fixture()));
     let en = OverviewReadModel::build(&report, Language::English, "");
     let zh = OverviewReadModel::build(&report, Language::Chinese, "");
 
@@ -454,9 +479,6 @@ fn read_model_builds_complete_english_and_chinese_projections() {
         zh.header.window_status.as_ref(),
         "本机用量 · 截至 2026-11-06 的 7 日"
     );
-    assert!(en.header.sync_description.contains("Last successful sync"));
-    assert!(zh.header.sync_description.contains("上次成功同步"));
-    assert!(!zh.header.sync_description.contains("Last successful sync"));
 
     // 对比行的可见部分：周期、方向符号与百分比；持平没有方向。
     let change = |note: &KpiNoteModel| {
@@ -499,7 +521,7 @@ fn read_model_builds_complete_english_and_chinese_projections() {
 #[gpui_kit::test]
 fn heatmap_cell_size_and_summary_side_follow_the_viewport(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
-    for (width, height, cell, beside) in [(1280., 800., 10., false), (2000., 1080., 14., true)] {
+    for (width, height, cell, beside) in [(1280., 800., 14., false), (2000., 1080., 14., true)] {
         let (handle, view) = stage.open(cx, width, height);
         cx.update_window(handle, |_, window, cx| {
             show(&view, report_fixture(Some(activity_fixture())), window, cx);
@@ -632,18 +654,35 @@ fn heat_cell_hit_detail(
 }
 
 #[gpui_kit::test]
-fn columns_end_together_and_the_chart_keeps_no_dead_zone(cx: &mut TestAppContext) {
+fn main_column_fills_the_width_and_panels_keep_no_dead_zone(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
-    for (width, height, rail_width) in [(1280., 800., 280.), (2000., 1080., 360.)] {
+    for (width, height) in [(1280., 800.), (2000., 1080.)] {
         let (handle, view) = stage.open(cx, width, height);
         cx.update_window(handle, |_, window, cx| {
             show(&view, report_fixture(Some(activity_fixture())), window, cx);
+            // 没有右栏：主列与 KPI、洞察行同宽，占满内容区。
+            let page = window.find("overview-root").bounds();
             let main = window.find("overview-main").bounds();
-            let rail = window.find("overview-rail").bounds();
-            assert_eq!(rail.size.width, px(rail_width));
-            assert_eq!(main.top(), rail.top());
-            assert_eq!(main.bottom(), rail.bottom());
-            // 多余高度只进每列最后一个面板；图表面板不伸展。
+            let padding = px(theme::content_padding(px(width)));
+            assert_eq!(main.left(), page.left() + padding);
+            assert_eq!(main.right(), page.right() - padding);
+            for id in [
+                "overview-kpis",
+                "overview-usage",
+                "overview-activity",
+                "overview-insights-row",
+            ] {
+                let panel = window.find(id).bounds();
+                assert_eq!(
+                    (panel.left(), panel.right()),
+                    (main.left(), main.right()),
+                    "{id} at {width}"
+                );
+            }
+            for id in ["overview-rail", "overview-actions", "overview-data-source"] {
+                assert!(window.try_find(id).is_none(), "{id} at {width}");
+            }
+            // 面板高度只由内容决定，图表与活动面板都不伸展。
             let usage = window.find("overview-usage").bounds();
             let axis = window.find("overview-chart-axis").bounds();
             assert!(
@@ -651,29 +690,14 @@ fn columns_end_together_and_the_chart_keeps_no_dead_zone(cx: &mut TestAppContext
                 "{usage:?} vs {axis:?}"
             );
             let activity = window.find("overview-activity").bounds();
+            assert_eq!(activity.top() - usage.bottom(), px(theme::SECTION_GAP));
             assert_eq!(activity.bottom(), main.bottom());
-            assert_eq!(
-                window.find("overview-data-source").bounds().bottom(),
-                rail.bottom()
-            );
-            // 吸收的余量均分在内容上下：内容块在活动面板主体内垂直居中，不沉底也不贴顶。
-            let body = window.find("overview-activity-body").bounds();
             let block = window.find("overview-activity-block").bounds();
-            let (above, below) = (block.top() - body.top(), body.bottom() - block.bottom());
-            assert!(
-                above <= below + px(1.) && below <= above + px(1.),
-                "{block:?} in {body:?}"
-            );
             assert_eq!(
-                activity.bottom() - body.bottom(),
+                activity.bottom() - block.bottom(),
                 px(theme::SECTION_GAP + 1.)
             );
-            // 右栏剩余两个面板以固定间距依次排列，洞察行在两列之下且 1:1 等高。
-            assert_eq!(
-                window.find("overview-data-source").bounds().top()
-                    - window.find("overview-actions").bounds().bottom(),
-                px(16.)
-            );
+            // 洞察行在主列之下且 1:1 等高。
             assert!(window.try_find("overview-week").is_none());
             let distribution = window.find("overview-distribution").bounds();
             let leaders = window.find("overview-leaders").bounds();
@@ -949,10 +973,11 @@ fn missing_projection_states_its_reason_and_draws_no_insights(cx: &mut TestAppCo
         );
         assert!(window.try_find("overview-heatmap").is_none());
         assert!(window.try_find("overview-insights-row").is_none());
-        // 主列与右栏仍然等高，KPI 与图表不受影响。
+        // KPI 与图表不受影响，活动面板只说明原因，不留占位高度。
+        assert!(window.find("overview-kpis").visible());
         assert_eq!(
-            window.find("overview-main").bounds().bottom(),
-            window.find("overview-rail").bounds().bottom()
+            window.find("overview-activity").bounds().bottom(),
+            window.find("overview-main").bounds().bottom()
         );
         assert!(window.find("overview-chart-axis").visible());
         window.remove_window();
@@ -962,50 +987,21 @@ fn missing_projection_states_its_reason_and_draws_no_insights(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn freshness_is_stated_in_the_header_chart_and_data_source(cx: &mut TestAppContext) {
+fn latest_record_is_a_fact_apart_from_sync_state(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
     let (handle, view) = stage.open(cx, 1280., 800.);
     cx.update_window(handle, |_, window, cx| {
         show(&view, report_fixture(None), window, cx);
-        assert_eq!(
-            window.find("overview-last-sync").label(),
-            Some("Last successful sync (any source) 11-06 02:04")
-        );
-        for id in ["overview-last-sync-stale", "overview-source-stale"] {
-            assert!(window.try_find(id).is_none(), "fresh report shows {id}");
-        }
         // 末尾无记录的日子只写“最新记录”这一事实，与同步是否过期无关。
         assert_eq!(
             window.find("overview-chart-latest").label(),
             Some("· latest record 11-05")
         );
-        show(
-            &view,
-            WorkbenchReport {
-                last_sync_at: Some("2026-11-05T14:34:00Z".into()),
-                freshness: SyncFreshness {
-                    local: Some("11-05 14:34".into()),
-                    stale: true,
-                },
-                ..report_fixture(None)
-            },
-            window,
-            cx,
-        );
-        assert_eq!(
-            window.find("overview-last-sync").label(),
-            Some(
-                "Last successful sync (any source) 11-05 14:34. Newer usage may be missing until a sync succeeds"
-            )
-        );
+        show_status(&view, stale_status(), window, cx);
         assert!(window.find("overview-last-sync-stale").visible());
         assert_eq!(
             window.find("overview-chart-latest").label(),
             Some("· latest record 11-05")
-        );
-        assert_eq!(
-            window.find("overview-source-stale").label(),
-            Some("Newer usage may be missing until a sync succeeds")
         );
         // 窗口最后一天有记录：没有末尾空白，不写“最新记录”。
         let mut through_today = report_fixture(None);
@@ -1014,35 +1010,14 @@ fn freshness_is_stated_in_the_header_chart_and_data_source(cx: &mut TestAppConte
         }
         show(&view, through_today, window, cx);
         assert!(window.try_find("overview-chart-latest").is_none());
-        // 没有成功记录：写明未记录并算过期，但不追加“可能缺失”的推断句。
-        let unknown = |raw: Option<&str>| WorkbenchReport {
-            last_sync_at: raw.map(Into::into),
-            freshness: SyncFreshness {
-                local: None,
-                stale: true,
-            },
-            ..report_fixture(None)
-        };
-        show(&view, unknown(None), window, cx);
-        assert_eq!(
-            window.find("overview-last-sync").label(),
-            Some("No successful sync recorded (any source)")
-        );
-        assert!(window.find("overview-last-sync-stale").visible());
-        assert!(window.try_find("overview-source-stale").is_none());
-        show(&view, unknown(Some("yesterday")), window, cx);
-        assert_eq!(
-            window.find("overview-last-sync").label(),
-            Some("Sync time unreadable (any source)")
-        );
         window.remove_window();
     })
-    .unwrap_or_else(|e| panic!("freshness: {e}"));
+    .unwrap_or_else(|e| panic!("latest record: {e}"));
     stage.owner.shutdown();
 }
 
 #[gpui_kit::test]
-fn no_report_keeps_columns_level_without_placeholder_panels(cx: &mut TestAppContext) {
+fn no_report_shows_no_placeholder_panels(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
     let (handle, _view) = stage.open(cx, 1280., 800.);
     cx.update_window(handle, |_, window, cx| {
@@ -1055,13 +1030,10 @@ fn no_report_keeps_columns_level_without_placeholder_panels(cx: &mut TestAppCont
         ] {
             assert!(window.try_find(id).is_none(), "no report shows {id}");
         }
-        // 主列只有用量面板，由它吸收与右栏的高度差。
-        let usage = window.find("overview-usage").bounds();
-        let rail = window.find("overview-rail").bounds();
-        assert_eq!(usage.bottom(), rail.bottom());
+        // 主列只有用量面板，它也不伸展。
         assert_eq!(
-            window.find("overview-data-source").bounds().bottom(),
-            rail.bottom()
+            window.find("overview-usage").bounds().bottom(),
+            window.find("overview-main").bounds().bottom()
         );
         window.remove_window();
     })
@@ -1075,21 +1047,11 @@ fn chinese_copy_keeps_scopes_and_freshness(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(crate::locales::Language::Chinese));
     let (handle, view) = stage.open(cx, 1280., 1600.);
     cx.update_window(handle, |_, window, cx| {
-        show(
-            &view,
-            WorkbenchReport {
-                freshness: SyncFreshness {
-                    local: Some("11-05 14:34".into()),
-                    stale: true,
-                },
-                ..report_fixture(Some(activity_fixture()))
-            },
-            window,
-            cx,
-        );
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        show_status(&view, stale_status(), window, cx);
         assert_eq!(
             window.find("overview-last-sync").label(),
-            Some("上次成功同步（任意来源）11-05 14:34。同步成功前，较新的用量可能缺失")
+            Some("上次成功同步（任意来源）11-05 14:34 · 较新的用量可能不完整")
         );
         assert_eq!(
             window.find("overview-chart-latest").label(),
@@ -1160,10 +1122,8 @@ fn narrow_window_is_a_single_column_without_page_overflow(cx: &mut TestAppContex
             px(16.)
         );
         let main = window.find("overview-main").bounds();
-        let rail = window.find("overview-rail").bounds();
-        assert_eq!(main.left(), rail.left());
-        assert_eq!(main.size.width, rail.size.width);
-        assert!(rail.top() >= main.bottom(), "{rail:?} vs {main:?}");
+        assert_eq!(main.left() - page.left(), px(16.));
+        assert_eq!(page.right() - main.right(), px(16.));
         // KPI 2×2。
         let cost = window.find("overview-total-cost").bounds();
         assert_eq!(
@@ -1178,7 +1138,7 @@ fn narrow_window_is_a_single_column_without_page_overflow(cx: &mut TestAppContex
         assert!(leaders.top() >= distribution.bottom());
         // 整页没有可横滚的量，所有面板都在页面内边距之内。
         assert_eq!(view.read(cx).scroll.max_offset().x, px(0.));
-        // 窄宽没有确定高度：吸收余量的面板仍要按内容撑开，不能被压扁或互相重叠。
+        // 面板按内容撑开，不能被压扁或互相重叠。
         let activity = window.find("overview-activity").bounds();
         assert!(activity.top() >= window.find("overview-usage").bounds().bottom());
         let legend = window.find("overview-heat-legend").bounds();
@@ -1191,16 +1151,11 @@ fn narrow_window_is_a_single_column_without_page_overflow(cx: &mut TestAppContex
             activity.bottom() - summary.bottom(),
             px(theme::SECTION_GAP + 1.)
         );
-        let source = window.find("overview-data-source").bounds();
-        assert!(source.top() >= window.find("overview-actions").bounds().bottom());
-        assert!(window.find("overview-source-state").bounds().bottom() <= source.bottom());
         for id in [
             "overview-kpis",
             "overview-platform-band",
             "overview-usage",
             "overview-activity",
-            "overview-actions",
-            "overview-data-source",
             "overview-distribution",
             "overview-leaders",
         ] {
@@ -1400,11 +1355,6 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                     antigravity: 0,
                     opencode: 0,
                 }],
-                last_sync_at: None,
-                freshness: SyncFreshness {
-                    local: None,
-                    stale: true,
-                },
                 activity: None,
             }));
             cx.notify();
@@ -1574,7 +1524,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             cx.notify();
         });
         window.render_frame(cx);
-        // 页头：标题、范围切换与刷新同一行。
+        // 页头：标题、范围切换与重新读取同一行。
         let heading = window.find("overview-heading").bounds();
         for id in ["overview-window-7", "overview-refresh"] {
             let control = window.find(id).bounds();
@@ -1583,21 +1533,16 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                 "{id} is not on the heading row: {control:?} vs {heading:?}"
             );
         }
-        // KPI 四栏同一行；右栏与主列等高，图表面板内没有死区。
+        // KPI 四栏同一行；图表面板内没有死区。
         assert_eq!(
             window.find("overview-total-cost").bounds().top(),
             window.find("overview-total-requests").bounds().top()
-        );
-        assert_eq!(
-            window.find("overview-rail").bounds().bottom(),
-            window.find("overview-main").bounds().bottom()
         );
         assert!(
             window.find("overview-usage").bounds().bottom()
                 - window.find("overview-chart-axis").bounds().bottom()
                 <= px(24.)
         );
-        assert!(window.find("overview-data-source").visible());
         // 只有有逐日记录的平台单独成格；其余合并到“其他来源”并写明原因。
         assert_eq!(
             window.find("overview-codex-requests").value(),
@@ -1719,12 +1664,19 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                 Some(description)
             );
         }
-        for (id, link) in [
-            ("overview-open-usage", OverviewLink::Usage),
-            ("overview-open-sessions", OverviewLink::Sessions),
-            ("overview-open-commands", OverviewLink::Commands),
-            ("overview-open-install", OverviewLink::Install),
+        for (status, id, link) in [
+            (
+                stale_status(),
+                "overview-sync-usage",
+                OverviewLink::SyncUsage,
+            ),
+            (
+                UsageDataStatus::Missing,
+                "overview-open-install",
+                OverviewLink::Install,
+            ),
         ] {
+            show_status(&view, status, window, cx);
             window.click(id, cx);
             assert!(view.update(cx, |v, _| v.take_pending()) == Some(link));
         }
@@ -1805,14 +1757,14 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
     let (handle, view) = stage.open(cx, 1280., 1600.);
     cx.update_window(handle, |_, window, cx| {
         cx.set_global(Language::English);
-        let report = WorkbenchReport {
-            freshness: SyncFreshness {
-                local: Some("11-05 14:34".into()),
-                stale: true,
-            },
-            ..report_fixture(Some(activity_fixture()))
-        };
-        show(&view, report, window, cx);
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        show_status(&view, stale_status(), window, cx);
+        assert_eq!(
+            window.find("overview-last-sync").label(),
+            Some(
+                "Last successful sync (any source) 11-05 14:34 · Newer usage may be incomplete"
+            )
+        );
         window.click("overview-exact-toggle", cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).model_build_count(), 1);
@@ -1852,7 +1804,7 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
         );
         assert_eq!(
             window.find("overview-last-sync").label(),
-            Some("上次成功同步（任意来源）11-05 14:34。同步成功前，较新的用量可能缺失")
+            Some("上次成功同步（任意来源）11-05 14:34 · 较新的用量可能不完整")
         );
         assert_eq!(
             window.find("overview-chart-since").label(),
@@ -2187,7 +2139,7 @@ fn switching_theme_updates_colors_without_rebuilding_read_model(cx: &mut TestApp
 }
 
 /// Mirrors `Shell`'s sheet width for a viewport so headless Overview tests exercise
-/// real horizontal overflow (`1040×800` heatmap scroll and narrow platform-band scroll)
+/// real horizontal overflow (`760×800` heatmap scroll and narrow platform-band scroll)
 /// without booting a full SQLite shell.
 struct ShellFramedOverview {
     overview: Entity<OverviewView>,
@@ -2212,20 +2164,7 @@ impl Stage {
         width: f32,
         height: f32,
     ) -> (AnyWindowHandle, Entity<OverviewView>) {
-        let root = self.root.path();
-        let services = Services::new(
-            self.owner.handle(),
-            ConfigSource::Fixture {
-                profiles: root.join("profiles.toml"),
-                registry: root.join("config.toml"),
-                delay: Duration::ZERO,
-            },
-        )
-        .with_insights_paths(InsightsPaths {
-            usage_root: root.join("missing-usage"),
-            archive_db: root.join("missing-archive"),
-            provider_home: root.join("home"),
-        });
+        let services = self.services();
         cx.update(|cx| {
             let mut overview_entity: Option<Entity<OverviewView>> = None;
             let (handle, _) = gpui_kit::open_window(
@@ -2408,17 +2347,18 @@ fn vertical_wheel_over_platform_band_scrolls_page_without_horizontal_drift(
 #[gpui_kit::test]
 fn vertical_wheel_over_heatmap_scrolls_page_without_horizontal_drift(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
-    // 1040×800 下主列 459px，热力图格子 8px（528px > 397px）横向溢出且整页纵向溢出。
-    let (handle, view) = stage.open_framed(cx, 1040., 800.);
+    // 窗口最小宽度 960 已放得下网格；这里用更窄的 760×800（主列 543px，528px 网格 > 481px）
+    // 检查横向溢出且整页纵向溢出。
+    let (handle, view) = stage.open_framed(cx, 760., 800.);
     cx.update_window(handle, |_, window, cx| {
         show(&view, report_fixture(Some(activity_fixture())), window, cx);
         assert!(
             view.read(cx).heat_scroll.max_offset().x > px(0.),
-            "heatmap must overflow horizontally at 1040x800"
+            "heatmap must overflow horizontally at 760x800"
         );
         assert!(
             view.read(cx).scroll.max_offset().y > px(0.),
-            "overview-root must overflow vertically at 1040x800"
+            "overview-root must overflow vertically at 760x800"
         );
         let heat_x_before = view.read(cx).heat_scroll.offset().x;
         assert!(
@@ -2629,9 +2569,9 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
     let stage = Stage::boot(cx);
     cx.update(theme::init);
     for (width, height, cell, scrolls) in [
-        (1280., 800., 10., false),
+        (1280., 800., 14., false),
         (960., 640., 10., false),
-        (1040., 800., 8., true),
+        (760., 800., 8., true),
     ] {
         let (handle, view) = stage.open_framed(cx, width, height);
         cx.update_window(handle, |_, window, cx| {
@@ -2772,7 +2712,7 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
                     "missing painted L0 quad at (0, 1) for {width}x{height}"
                 );
             } else {
-                // 1040 宽：初始露出最新一周（周 52 贴右缘，周 0 在左缘之外）。
+                // 760 宽：初始露出最新一周（周 52 贴右缘，周 0 在左缘之外）。
                 assert_eq!(grid.right(), weeks.right());
                 assert!(grid.left() < weeks.left());
 
@@ -2801,7 +2741,7 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
                         cell,
                         Some(theme::heat_level(1, ThemeMode::Light)),
                     ),
-                    "missing painted active quad at (0, 0) after scrolling 1040x800 to week 0"
+                    "missing painted active quad at (0, 0) after scrolling 760x800 to week 0"
                 );
                 assert!(
                     has_heat_quad_at(
@@ -2811,7 +2751,7 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
                         cell,
                         Some(l0_color),
                     ),
-                    "missing painted L0 quad at (0, 1) after scrolling 1040x800 to week 0"
+                    "missing painted L0 quad at (0, 1) after scrolling 760x800 to week 0"
                 );
             }
             window.remove_window();
@@ -2834,7 +2774,7 @@ fn heatmap_theme_switch_updates_canvas_and_active_quad_fills_immediately(cx: &mu
         scroll_heatmap_into_view(&view, window, cx);
         assert_eq!(view.read(cx).model_build_count(), 1);
 
-        let cell = 10.;
+        let cell = Geometry::new(window.viewport_size()).heat_cell();
         let step = cell + theme::HEATMAP_GAP;
         let weeks = window.find("overview-heat-weeks").bounds();
         let light_l0 = theme::heat_level(0, ThemeMode::Light);
@@ -3015,7 +2955,7 @@ fn active_heatmap_cell_hover_paints_tooltip_while_empty_cell_does_not(cx: &mut T
             theme::apply(theme::Preference::Light, window, cx);
             show(&view, report_fixture(Some(activity_fixture())), window, cx);
             scroll_heatmap_into_view(&view, window, cx);
-            let cell = 10.;
+            let cell = Geometry::new(window.viewport_size()).heat_cell();
             let step = cell + theme::HEATMAP_GAP;
             let weeks = window.find("overview-heat-weeks").bounds();
             let empty_center = point(
@@ -3291,3 +3231,5 @@ fn virtualized_exact_table_mounts_only_visible_rows_for_90d(cx: &mut TestAppCont
     .unwrap_or_else(|e| panic!("exact virtualization check: {e}"));
     stage.owner.shutdown();
 }
+
+mod usage_status;

@@ -54,7 +54,6 @@ pub(super) struct OverviewReadModel {
     pub(super) platforms: Option<PlatformBandModel>,
     pub(super) chart: DailyChartModel,
     pub(super) heat: Option<HeatModel>,
-    pub(super) source: DataSourceModel,
     pub(super) insights: Option<InsightsModel>,
 }
 
@@ -69,7 +68,6 @@ impl OverviewReadModel {
             .activity
             .as_ref()
             .and_then(|activity| HeatModel::build(activity, language));
-        let source = build_data_source(report, language, zone);
         let insights = report
             .activity
             .as_ref()
@@ -80,20 +78,16 @@ impl OverviewReadModel {
             platforms,
             chart,
             heat,
-            source,
             insights,
         }
     }
 }
 
-/// Precomputed header status and sync freshness copy.
+/// Precomputed header status copy.
 pub(super) struct HeaderModel {
     pub(super) window_status: SharedString,
     pub(super) loading_status: SharedString,
     pub(super) last_report_prefix: &'static str,
-    pub(super) sync_line: SharedString,
-    pub(super) stale: bool,
-    pub(super) sync_description: SharedString,
 }
 
 fn build_header(report: &WorkbenchReport, language: Language, zone: &'static str) -> HeaderModel {
@@ -116,51 +110,10 @@ fn build_header(report: &WorkbenchReport, language: Language, zone: &'static str
         pick(language, "Reading local usage…", "正在读取本机用量…")
     )
     .into();
-    let sync_line = build_sync_line(report, language, zone);
-    let stale = report.freshness.stale;
-    let sync_description = if stale && report.freshness.local.is_some() {
-        format!(
-            "{sync_line}{}",
-            pick(
-                language,
-                ". Newer usage may be missing until a sync succeeds",
-                "。同步成功前，较新的用量可能缺失"
-            )
-        )
-        .into()
-    } else {
-        sync_line.clone()
-    };
     HeaderModel {
         window_status,
         loading_status,
         last_report_prefix,
-        sync_line,
-        stale,
-        sync_description,
-    }
-}
-
-fn build_sync_line(
-    report: &WorkbenchReport,
-    language: Language,
-    zone: &'static str,
-) -> SharedString {
-    match (&report.freshness.local, &report.last_sync_at) {
-        (Some(local), _) if is_zh(language) => {
-            format!("上次成功同步（任意来源）{local}{zone}").into()
-        }
-        (Some(local), _) => format!("Last successful sync (any source) {local}{zone}").into(),
-        (None, Some(_)) => SharedString::new_static(pick(
-            language,
-            "Sync time unreadable (any source)",
-            "同步时间不可读（任意来源）",
-        )),
-        (None, None) => SharedString::new_static(pick(
-            language,
-            "No successful sync recorded (any source)",
-            "未记录成功同步（任意来源）",
-        )),
     }
 }
 
@@ -1099,53 +1052,6 @@ fn build_heat_summary(
     )
     .into();
     (readings, sentence)
-}
-
-/// Precomputed right-rail data source report lines.
-pub(super) struct DataSourceModel {
-    pub(super) report_as_of_line: SharedString,
-    pub(super) show_stale_note: bool,
-    pub(super) coverage_line: SharedString,
-    pub(super) show_archive_unknown_note: bool,
-}
-
-fn build_data_source(
-    report: &WorkbenchReport,
-    language: Language,
-    zone: &'static str,
-) -> DataSourceModel {
-    let zh = is_zh(language);
-    let report_as_of_line = if zh {
-        format!("报告截至 {}{zone}", report.as_of)
-    } else {
-        format!("Report as of {}{zone}", report.as_of)
-    }
-    .into();
-    let active = report.days.iter().filter(|day| day_total(day) > 0).count();
-    let coverage_line = if report.days.is_empty() {
-        SharedString::new_static(pick(
-            language,
-            "Daily breakdown unavailable",
-            "逐日明细不可用",
-        ))
-    } else if zh {
-        format!("图表来源在 {} 日中有 {active} 日活跃", report.days.len()).into()
-    } else {
-        format!(
-            "Chart sources active on {active} of {} days",
-            report.days.len()
-        )
-        .into()
-    };
-    DataSourceModel {
-        report_as_of_line,
-        show_stale_note: report.freshness.stale && report.freshness.local.is_some(),
-        coverage_line,
-        show_archive_unknown_note: matches!(
-            report.session_scope,
-            SessionScope::Unindexed | SessionScope::Unavailable
-        ),
-    }
 }
 
 /// Precomputed distribution bar column.

@@ -316,16 +316,22 @@ impl InsightsView {
         self.close_import_source_menu();
         if self.usage_controls.panel == Some(Panel::Sync) {
             self.usage_controls.dismiss_panel(window, cx);
+            cx.notify();
         } else {
-            self.usage_controls.close_panel();
-            let focus = SyncFocus {
-                panel: cx.focus_handle(),
-                dismiss: cx.focus_handle(),
-                entry_pending: Cell::new(true),
-            };
-            self.usage_controls.panel = Some(Panel::Sync);
-            self.usage_controls.sync_focus = Some(focus);
+            self.open_sync_panel(cx);
         }
+    }
+
+    /// 打开同步确认面板并把焦点交给它；确认前不启动导入。
+    pub(crate) fn open_sync_panel(&mut self, cx: &mut Context<Self>) {
+        self.close_import_source_menu();
+        self.usage_controls.close_panel();
+        self.usage_controls.sync_focus = Some(SyncFocus {
+            panel: cx.focus_handle(),
+            dismiss: cx.focus_handle(),
+            entry_pending: Cell::new(true),
+        });
+        self.usage_controls.panel = Some(Panel::Sync);
         cx.notify();
     }
 
