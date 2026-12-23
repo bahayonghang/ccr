@@ -2,7 +2,10 @@
 
 use super::*;
 use crate::runtime::ConfigSource;
-use ccr_app::runtime::{Completion, Platform, RuntimeOwner, TaskEvent};
+use ccr_app::{
+    runtime::{Completion, Platform, RuntimeOwner, TaskEvent},
+    usage::read::PreviousSummary,
+};
 use ccr_db::database::repositories::usage_repo;
 use ccr_usage::{
     RecordedCost, UsagePeriodSummary,
@@ -599,9 +602,9 @@ fn workbench_and_usage_page_compare_the_same_previous_period() {
     };
     // 上一周期紧邻所选范围且等长：第 7 天属于 7D 的上期，第 40 天属于 30D 的上期。
     for (days, expected) in [
-        (7, Some(previous(0.2, 200, 4))),
-        (30, Some(previous(0.4, 300, 6))),
-        (90, None),
+        (7, PreviousSummary::Recorded(previous(0.2, 200, 4))),
+        (30, PreviousSummary::Recorded(previous(0.4, 300, 6))),
+        (90, PreviousSummary::NoRecords),
     ] {
         let clock = requests.report_clock();
         let (since, until) = clock.window(i64::from(days));
@@ -609,7 +612,7 @@ fn workbench_and_usage_page_compare_the_same_previous_period() {
         let PreviousPeriod::Bounded { summary, .. } = &report.comparison.previous else {
             panic!("{days}D has explicit bounds");
         };
-        assert_eq!(summary, &Ok(expected), "{days}D");
+        assert_eq!(summary, &expected, "{days}D");
         let InsightsSnapshot::Usage(page) = requests
             .read(InsightsQuery::UsagePage {
                 filter: QueryFilter {
@@ -660,7 +663,7 @@ fn workbench_keeps_current_readings_when_the_previous_period_fails() {
     assert!(matches!(
         report.comparison.previous,
         PreviousPeriod::Bounded {
-            summary: Err(_),
+            summary: PreviousSummary::Unreadable,
             ..
         }
     ));

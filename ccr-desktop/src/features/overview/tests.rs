@@ -17,7 +17,7 @@ use ccr_app::{
     runtime::RuntimeOwner,
     usage::{
         home::{HomeInsightsSnapshot, InsightsAgentTally, InsightsTotals, InsightsWindow},
-        read::{PreviousPeriod, UsageComparison},
+        read::{PreviousPeriod, PreviousSummary, UsageComparison},
     },
 };
 use ccr_usage::{InsightsDay, InsightsTally, RecordedCost, UsagePeriodSummary};
@@ -192,7 +192,7 @@ fn activity_fixture() -> HomeInsightsSnapshot {
 }
 
 /// 紧邻 2026-10-31 – 2026-11-06 的上一周期。
-fn previous_period(summary: Result<Option<UsagePeriodSummary>, String>) -> UsageComparison {
+fn previous_period(summary: PreviousSummary) -> UsageComparison {
     let date = |day| NaiveDate::from_ymd_opt(2026, 10, day).unwrap_or_else(|| panic!("date"));
     UsageComparison {
         includes_today: true,
@@ -244,7 +244,7 @@ fn report_fixture(activity: Option<HomeInsightsSnapshot>) -> WorkbenchReport {
         requests: 120,
         tokens: 900,
         recorded_cost: RecordedCost::Known(1.5),
-        comparison: previous_period(Ok(Some(previous_summary()))),
+        comparison: previous_period(PreviousSummary::Recorded(previous_summary())),
         sessions_indexed: true,
         session_count: Some(4),
         session_scope: SessionScope::Window,
@@ -983,22 +983,29 @@ fn kpis_state_why_a_previous_period_cannot_be_compared(cx: &mut TestAppContext) 
             requests: 0,
             active_days: 0,
         };
-        for (language, summary, reason) in [
-            (Language::English, Ok(None), "No records in previous period"),
-            (Language::Chinese, Ok(None), "上一周期无记录"),
+        let cases = [
             (
-                Language::English,
-                Err("query".to_string()),
-                "Previous period could not be read",
+                PreviousSummary::NoRecords,
+                "No records in previous period",
+                "上一周期无记录",
             ),
             (
-                Language::Chinese,
-                Err("query".to_string()),
+                PreviousSummary::Unreadable,
+                "Previous period could not be read",
                 "上一周期读取失败",
             ),
-            (Language::English, Ok(Some(zero)), "Previous value was zero"),
-            (Language::Chinese, Ok(Some(zero)), "上期基数为零"),
-        ] {
+            (
+                PreviousSummary::Recorded(zero),
+                "Previous value was zero",
+                "上期基数为零",
+            ),
+        ];
+        for (language, summary, reason) in cases.into_iter().flat_map(|(summary, en, zh)| {
+            [
+                (Language::English, summary, en),
+                (Language::Chinese, summary, zh),
+            ]
+        }) {
             cx.set_global(language);
             let report = WorkbenchReport {
                 comparison: previous_period(summary),
@@ -1014,10 +1021,10 @@ fn kpis_state_why_a_previous_period_cannot_be_compared(cx: &mut TestAppContext) 
         // 估算覆盖不完整只影响费用；请求与 Token 仍可比较。
         let uncovered = |current, previous| WorkbenchReport {
             recorded_cost: current,
-            comparison: previous_period(Ok(Some(UsagePeriodSummary {
+            comparison: previous_period(PreviousSummary::Recorded(UsagePeriodSummary {
                 recorded_cost: previous,
                 ..previous_summary()
-            }))),
+            })),
             ..report_fixture(None)
         };
         for (language, reason) in [
@@ -1459,7 +1466,7 @@ async fn overview_ranges_keep_the_shown_totals_and_preserve_exact_metrics(cx: &m
                 requests: 1002,
                 tokens: 338926579,
                 recorded_cost: RecordedCost::Unavailable,
-                comparison: previous_period(Ok(None)),
+                comparison: previous_period(PreviousSummary::NoRecords),
                 sessions_indexed: true,
                 session_count: Some(3),
                 session_scope: SessionScope::Window,
