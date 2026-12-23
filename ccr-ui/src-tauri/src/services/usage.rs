@@ -2278,6 +2278,120 @@ mod service_tests {
     }
 
     #[test]
+    fn tauri_responses_merge_antigravity_sources_without_changing_shape() {
+        let temp = TempDir::new().expect("temp dir should be created");
+        let (runtime, conn) = open_fixture(&temp);
+        let today = Local::now().date_naive();
+        let yesterday = today - Duration::days(1);
+        for (source, day, event_count) in [
+            ("antigravity", today, 2),
+            ("antigravity_ide", today, 3),
+            ("antigravity_app", yesterday, 5),
+            ("codex", today, 7),
+        ] {
+            seed_bucket(
+                &conn,
+                &SeedBucket {
+                    source: source.into(),
+                    hour_start: local_noon_utc(day),
+                    event_count,
+                    total_tokens: event_count * 10,
+                    ..SeedBucket::default()
+                },
+            );
+            seed_source_file(&conn, source, "live");
+        }
+        drop(conn);
+        let pool = temp_usage_pool(&temp);
+
+        let home = compute_home_overview(&runtime, &pool, 7, empty_home_ctx())
+            .expect("home overview should compute");
+        let antigravity = &home.by_platform["antigravity"];
+        assert_eq!((antigravity.requests, antigravity.tokens), (10, 100));
+        assert_eq!(
+            home.series
+                .iter()
+                .rev()
+                .take(2)
+                .map(|day| (day.antigravity.requests, day.antigravity.tokens))
+                .collect::<Vec<_>>(),
+            vec![(5, 50), (5, 50)]
+        );
+        assert_eq!(
+            home.series
+                .iter()
+                .map(|day| day.antigravity.requests)
+                .sum::<u64>(),
+            10
+        );
+        assert_eq!(home.summary.total_requests, 17);
+        assert_eq!(home.summary.platforms, 2);
+        let wire = serde_json::to_value(&home).expect("home response should serialize");
+        let mut series_fields = wire["series"][0]
+            .as_object()
+            .expect("series item is an object")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        series_fields.sort_unstable();
+        assert_eq!(
+            series_fields,
+            ["antigravity", "claude", "codex", "date", "opencode"]
+        );
+
+        let all = compute_dashboard(
+            &runtime, &pool, None, None, None, None, 7, true, false, false, false,
+        )
+        .expect("dashboard should compute");
+        assert_eq!(
+            all.source_stats
+                .iter()
+                .map(|row| (row.source.as_str(), row.event_count))
+                .collect::<Vec<_>>(),
+            vec![("antigravity", 10), ("codex", 7)]
+        );
+        assert_eq!(
+            all.archive
+                .source_health
+                .iter()
+                .map(|row| (row.source.as_str(), row.live_sources))
+                .collect::<Vec<_>>(),
+            vec![("antigravity", 3), ("codex", 1)]
+        );
+        let filtered = compute_dashboard(
+            &runtime,
+            &pool,
+            Some("antigravity".into()),
+            None,
+            None,
+            None,
+            7,
+            true,
+            false,
+            false,
+            false,
+        )
+        .expect("filtered dashboard should compute");
+        assert_eq!(filtered.summary.total_requests, 10);
+        assert_eq!(
+            filtered
+                .trends
+                .iter()
+                .map(|day| day.request_count)
+                .collect::<Vec<_>>(),
+            vec![5, 5]
+        );
+        for response in [
+            wire.to_string(),
+            serde_json::to_string(&all).expect("dashboard should serialize"),
+            serde_json::to_string(&filtered).expect("dashboard should serialize"),
+        ] {
+            assert!(!response.contains("antigravity_ide"));
+            assert!(!response.contains("antigravity_app"));
+        }
+    }
+
+    #[test]
     fn compute_home_overview_marks_stale_empty_window_as_needs_import() {
         let temp = TempDir::new().expect("temp dir should be created");
         let (runtime, conn) = open_fixture(&temp);
