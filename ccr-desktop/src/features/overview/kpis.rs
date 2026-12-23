@@ -7,20 +7,32 @@ use crate::theme;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{ActiveTheme, Icon, IconName};
 use gpui_kit::{
-    App, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
+    App, Div, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, div, px,
 };
 
+/// Arrangement of the four readings.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum KpiLayout {
+    /// 2×2。
+    Grid,
+    /// 一行四格。
+    Row,
+    /// 竖排四格，平分面板高度。
+    Column,
+}
+
 /// One panel, four equal readings separated by hairlines.
-pub(super) fn render_kpis(model: &KpiBandModel, stacked: bool, cx: &App) -> Node {
+#[inline(never)]
+pub(super) fn render_kpis(model: &KpiBandModel, layout: KpiLayout, cx: &App) -> Node {
     let cost = kpi_cell(&model.cost, cx);
     let requests = kpi_cell(&model.requests, cx);
     let tokens = kpi_cell(&model.tokens, cx);
     let sessions = kpi_cell(&model.sessions, cx);
-    let mut panel = card("overview-kpis", cx).flex_shrink_0().flex();
+    let panel = card("overview-kpis", cx).flex_shrink_0().flex();
     let hairline = cx.theme().border;
-    if stacked {
-        // 窄宽 2×2：两行，每行第二格左侧 hairline，第二行顶部 hairline。
-        panel = panel
+    match layout {
+        // 两行，每行第二格左侧 hairline，第二行顶部 hairline。
+        KpiLayout::Grid => panel
             .flex_col()
             .child(
                 div()
@@ -35,15 +47,26 @@ pub(super) fn render_kpis(model: &KpiBandModel, stacked: bool, cx: &App) -> Node
                     .border_color(hairline)
                     .child(tokens)
                     .child(sessions.border_l_1().border_color(hairline)),
-            );
-    } else {
-        panel = panel
+            ),
+        KpiLayout::Row => panel
             .child(cost)
             .child(requests.border_l_1().border_color(hairline))
             .child(tokens.border_l_1().border_color(hairline))
-            .child(sessions.border_l_1().border_color(hairline));
+            .child(sessions.border_l_1().border_color(hairline)),
+        // 上下内边距由面板与单元格各出一半：首格标签仍与同一行其他面板的标题齐顶，四格总高
+        // 也不会高出绘图区基准太多。
+        KpiLayout::Column => {
+            let cell = |cell: Div| cell.py(px(theme::SECTION_GAP / 2.));
+            let ruled = |next: Div| cell(next).border_t_1().border_color(hairline);
+            panel
+                .flex_col()
+                .py(px(theme::SECTION_GAP / 2.))
+                .child(cell(cost))
+                .child(ruled(requests))
+                .child(ruled(tokens))
+                .child(ruled(sessions))
+        }
     }
-    panel
 }
 
 /// One read-only cell: 12px muted label, the shared-size reading, and one 12px note.

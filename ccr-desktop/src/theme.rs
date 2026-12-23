@@ -56,13 +56,9 @@ pub const KPI_PRIMARY_SIZE: f32 = 32.;
 pub const KPI_SIZE: f32 = 24.;
 /// The four Overview readings share one size.
 pub const OVERVIEW_KPI_SIZE: f32 = 28.;
-/// 逐日图的整体高度，含上方半行、日期行与刻度。
-pub const OVERVIEW_CHART_HEIGHT: f32 = 232.;
 pub const CHART_BAR_RADIUS: f32 = 2.;
 /// 图表系列相对平台身份色的饱和度系数；身份色相不变，只降低饱和度。
 pub const CHART_SERIES_SATURATION: f32 = 0.72;
-/// 平台对比的行高，含 1px 分隔线。
-pub const PLATFORM_ROW_HEIGHT: f32 = 46.;
 /// 非交互状态标签高度；4px 角矩形，与 pill 形状的筛选 chip 区分可点与不可点。
 pub const TAG_HEIGHT: f32 = 22.;
 pub const FILTER_CHIP_HEIGHT: f32 = 28.;

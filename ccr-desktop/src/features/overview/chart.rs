@@ -2,6 +2,7 @@
 use super::{
     Node, OverviewView,
     daily::{DailyChartModel, ExactRowModel, total_title},
+    geometry::{HeightRange, HeightSpan},
     heading,
     model::OverviewReadModel,
     panel,
@@ -132,10 +133,11 @@ impl OverviewView {
         }
     }
 
-    /// The chart panel never stretches.
+    /// The chart panel. Any extra panel height goes to the plot.
     pub(super) fn usage_panel(
         &self,
         model: Option<&OverviewReadModel>,
+        plot_height: HeightRange,
         cx: &mut Context<Self>,
     ) -> Node {
         let frame = panel("overview-usage", cx).min_w_0();
@@ -152,10 +154,15 @@ impl OverviewView {
                         }),
                 );
         };
-        frame.flex_shrink_0().child(self.chart(&model.chart, cx))
+        frame.child(self.chart(&model.chart, plot_height, cx))
     }
 
-    fn chart(&self, chart: &DailyChartModel, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn chart(
+        &self,
+        chart: &DailyChartModel,
+        plot_height: HeightRange,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
         let mut title = div()
             .flex()
             .flex_wrap()
@@ -173,38 +180,44 @@ impl OverviewView {
                     .child(coverage.clone()),
             );
         }
-        let mut root = div().flex().flex_col().gap(px(theme::CONTROL_GAP)).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(theme::CONTROL_GAP))
-                .child(title)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(theme::SECTION_GAP))
-                        .child(legend(chart, cx))
-                        .child(semantics::button(
-                            Button::new("overview-exact-toggle")
-                                .label(text(cx, "Exact values", "精确数值"))
-                                .selected(self.show_exact)
-                                .toggled(self.show_exact)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_exact = !this.show_exact;
-                                    this.exact_scroll.set_offset(Default::default());
-                                    this.exact_x_scroll.set_offset(Default::default());
-                                    cx.notify();
-                                })),
-                            false,
-                            false,
-                            cx,
-                        )),
-                ),
-        );
+        let mut root = div()
+            .flex_auto()
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTROL_GAP))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(theme::CONTROL_GAP))
+                    .child(title)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(theme::SECTION_GAP))
+                            .child(legend(chart, cx))
+                            .child(semantics::button(
+                                Button::new("overview-exact-toggle")
+                                    .label(text(cx, "Exact values", "精确数值"))
+                                    .selected(self.show_exact)
+                                    .toggled(self.show_exact)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_exact = !this.show_exact;
+                                        this.exact_scroll.set_offset(Default::default());
+                                        this.exact_x_scroll.set_offset(Default::default());
+                                        cx.notify();
+                                    })),
+                                false,
+                                false,
+                                cx,
+                            )),
+                    ),
+            );
         if let Some(empty) = chart.empty_message {
             root = root.child(
                 div()
@@ -215,14 +228,27 @@ impl OverviewView {
         } else {
             root = root.child(
                 // 图表的尺寸只在这里给出；柱子、刻度和日期都按它计算。
-                reading_area("overview-chart-plot", cx).child(
-                    div()
-                        .id("overview-chart-bars")
-                        .test_support()
-                        .min_w_0()
-                        .h(px(theme::OVERVIEW_CHART_HEIGHT))
-                        .child(plot(&chart.plot, &self.chart_tooltip)),
-                ),
+                reading_area("overview-chart-plot", cx)
+                    .flex_auto()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("overview-chart-bars")
+                            .test_support()
+                            .relative()
+                            .min_w_0()
+                            .flex_auto()
+                            .flex()
+                            .flex_col()
+                            .child(HeightSpan(plot_height))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .child(plot(&chart.plot, &self.chart_tooltip)),
+                            ),
+                    ),
             );
         }
         root.when(self.show_exact, |el| {
@@ -230,6 +256,7 @@ impl OverviewView {
                 // 不向上外扩，与上方的绘图区实色面留出间隙。
                 reading_area("overview-exact-surface", cx)
                     .mt(px(0.))
+                    .flex_shrink_0()
                     .child(self.exact_table(chart, cx)),
             )
         })

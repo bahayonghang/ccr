@@ -13,8 +13,8 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
 };
 use gpui_kit::{
-    App, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    App, Context, Div, InteractiveElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, div, prelude::FluentBuilder, px,
 };
 
 impl OverviewView {
@@ -71,7 +71,7 @@ impl OverviewView {
         model: Option<&OverviewReadModel>,
         usage: Option<&UsageStatusCopy>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> Div {
         let remote = matches!(
             self.requests.environment(),
             ccr_app::runtime::EnvironmentId::Ssh(_)

@@ -40,6 +40,7 @@ pub(super) enum Leaders {
 }
 
 impl OverviewView {
+    #[inline(never)]
     pub(super) fn insights_row(
         &self,
         insights: &InsightsModel,
@@ -51,8 +52,8 @@ impl OverviewView {
         let row = div()
             .id("overview-insights-row")
             .test_support()
+            .min_w_0()
             .flex()
-            .flex_shrink_0()
             .gap(px(theme::SECTION_GAP));
         if stacked {
             row.flex_col().child(distribution).child(leaders)
@@ -407,7 +408,7 @@ fn leader_row(row: &LeaderRowModel, cx: &App) -> Node {
         .child(
             div()
                 .flex_shrink_0()
-                .w(px(LEADER_COUNT_WIDTH))
+                .w(theme::text_size(LEADER_COUNT_WIDTH))
                 .text_right()
                 .font_features(theme::tabular_figures())
                 .child(row.count_text.clone()),

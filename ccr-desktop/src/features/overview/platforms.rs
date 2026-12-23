@@ -1,6 +1,8 @@
 //! Platform comparison: one row per source on a shared scale, most requests first.
 use super::{
-    Node, OverviewLink, OverviewView, heading,
+    Node, OverviewLink, OverviewView,
+    geometry::HeightRange,
+    heading,
     model::{PlatformListModel, PlatformReadingModel, PlatformRestModel, PlatformRowModel},
     panel, reading_area,
 };
@@ -13,32 +15,43 @@ use gpui_kit::{
 };
 use std::sync::Arc;
 
-const COLUMN_GAP: f32 = 12.;
+const COLUMN_GAP: f32 = theme::CONTROL_GAP;
+/// 名称列在 396px 面板的大字号下收窄；下限仍放得下色块与最长的平台名 “Claude Code”。
 const NAME_WIDTH: f32 = 112.;
-const TREND_MIN_WIDTH: f32 = 80.;
-const REQUESTS_WIDTH: f32 = 72.;
-const SHARE_WIDTH: f32 = 40.;
+const NAME_MIN_WIDTH: f32 = 92.;
+/// 放得下折成两行的“逐日趋势 / Daily trend”。
+const TREND_MIN_WIDTH: f32 = 44.;
+/// 六位分组数字，百万起缩写。
+const REQUESTS_WIDTH: f32 = 60.;
+const SHARE_WIDTH: f32 = 36.;
 const TREND_BAR_MAX: f32 = 24.;
 /// 行上的焦点描边宽度；列标题和说明行留出同样的边距，左右才与行对齐。
 const ROW_BORDER: f32 = 2.;
 
 impl OverviewView {
-    /// The list keeps its natural height; rows fill whatever height they are given,
-    /// and trends are drawn from the row's painted size.
-    pub(super) fn platform_list(&self, list: &PlatformListModel, cx: &mut Context<Self>) -> Node {
+    /// The totals row and the "no records" line keep their height; platform rows
+    /// share what is left within `row_height`, and trends follow the painted row.
+    #[inline(never)]
+    pub(super) fn platform_list(
+        &self,
+        list: &PlatformListModel,
+        row_height: HeightRange,
+        cx: &mut Context<Self>,
+    ) -> Node {
         let title = text(cx, "Platform comparison", "平台对比");
         // 列标题、各行与“没有记录”同在一块实色区；行内缩于实色区，悬停底和焦点环不碰圆角。
         let mut body = reading_area("overview-platforms-surface", cx)
+            .flex_auto()
             .flex()
             .flex_col();
         if !list.rows.is_empty() {
             body = body.child(column_titles(cx));
         }
         for row in &list.rows {
-            body = body.child(platform_row(row, list.daily_max, cx));
+            body = body.child(platform_row(row, list.daily_max, row_height, cx));
         }
         if let Some(rest) = &list.rest {
-            body = body.child(rest_row(rest, cx));
+            body = body.child(rest_row(rest, row_height.min, cx));
         }
         if let Some(unrecorded) = &list.unrecorded {
             body = body.child(unrecorded_line(unrecorded, !list.rows.is_empty(), cx));
@@ -51,6 +64,7 @@ impl OverviewView {
             .gap(px(theme::CONTROL_GAP))
             .child(
                 div()
+                    .flex_shrink_0()
                     .flex()
                     .flex_wrap()
                     .items_center()
@@ -70,6 +84,7 @@ fn scale_note(note: &SharedString, cx: &App) -> Node {
         .aria_label(note.clone())
         .text_size(theme::text_size(theme::META_SIZE))
         .text_color(cx.theme().muted_foreground)
+        .min_w_0()
         .child(note.clone())
 }
 
@@ -96,7 +111,11 @@ fn columns(
         // 按钮行默认行高等于字号，名称裁剪时会切掉 g、p 的下伸部；改回正文行高，与只读行一致。
         .line_height(gpui_kit::phi())
         .font_features(theme::tabular_figures())
-        .child(name.w(theme::text_size(NAME_WIDTH)).flex_shrink_0())
+        .child(
+            name.w(theme::text_size(NAME_WIDTH))
+                .min_w(theme::text_size(NAME_MIN_WIDTH))
+                .flex_shrink(1.),
+        )
         .child(
             div()
                 .flex_1()
@@ -125,14 +144,19 @@ fn column_titles(cx: &App) -> Div {
 
 fn row_frame(cx: &App) -> Div {
     div()
-        .h(px(theme::PLATFORM_ROW_HEIGHT))
         .flex_shrink_0()
         .border_t_1()
         .border_color(cx.theme().border)
 }
 
 /// 有工作台的行是按钮；其他行只读，没有悬停、焦点或点击。
-fn platform_row(row: &PlatformRowModel, daily_max: i64, cx: &mut Context<OverviewView>) -> Div {
+#[inline(never)]
+fn platform_row(
+    row: &PlatformRowModel,
+    daily_max: i64,
+    height: HeightRange,
+    cx: &mut Context<OverviewView>,
+) -> Div {
     let ink = theme::chart_series(&row.source, cx.theme().mode);
     let name = div()
         .flex()
@@ -156,10 +180,13 @@ fn platform_row(row: &PlatformRowModel, daily_max: i64, cx: &mut Context<Overvie
     let content = columns(
         name,
         trend(row, daily_max, ink, cx),
-        row.reading.requests.clone(),
-        row.reading.share.clone(),
+        reading_cell(&row.id, "requests", &row.reading.requests),
+        reading_cell(&row.id, "share", &row.reading.share),
     );
-    let frame = row_frame(cx);
+    let frame = row_frame(cx)
+        .flex_1()
+        .min_h(px(height.min))
+        .max_h(px(height.max));
     let Some(platform) = row.destination else {
         return frame.child(read_only(row.id.clone(), &row.reading).child(content));
     };
@@ -191,8 +218,17 @@ fn read_only(id: SharedString, reading: &PlatformReadingModel) -> Node {
         .border_color(gpui_kit::transparent_black())
 }
 
-fn rest_row(rest: &PlatformRestModel, cx: &App) -> Div {
+/// 数字所在的格子。
+fn reading_cell(row: &SharedString, column: &str, text: &SharedString) -> Node {
+    div()
+        .id(SharedString::from(format!("{row}-{column}")))
+        .test_support()
+        .child(text.clone())
+}
+
+fn rest_row(rest: &PlatformRestModel, height: f32, cx: &App) -> Div {
     row_frame(cx)
+        .h(px(height))
         .text_color(cx.theme().secondary_foreground)
         .child(
             read_only("overview-platforms-rest".into(), &rest.reading).child(columns(
