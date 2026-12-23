@@ -44,8 +44,11 @@ fn key(environment: EnvironmentId) -> RequestKey {
 /// Noon on the local report day, as UTC. `read_workbench` windows by local dates,
 /// so a UTC calendar date can fall outside that window.
 fn hour_on_local_report_day() -> String {
-    let noon = chrono::Local::now()
-        .date_naive()
+    noon_days_before_report_day(0)
+}
+
+fn noon_days_before_report_day(days_ago: i64) -> String {
+    let noon = (chrono::Local::now().date_naive() - chrono::Duration::days(days_ago))
         .and_hms_opt(12, 0, 0)
         .expect("noon");
     noon.and_local_timezone(chrono::Local)
@@ -367,13 +370,9 @@ async fn workbench_reads_seeded_usage_and_does_not_invent_sessions(
         .iter()
         .find(|platform| platform.id == "codex")
         .unwrap();
-    let claude = report
-        .platforms
-        .iter()
-        .find(|platform| platform.id == "claude")
-        .unwrap();
     assert_eq!(codex.requests, 2);
-    assert_eq!(claude.requests, 0);
+    // 没有记录的来源不进报告，由界面写成“没有记录”。
+    assert_eq!(report.platforms.len(), 1);
     assert!(!archive.exists());
     let empty_archive = database::create_pool(&archive, None).unwrap();
     database::migrations::run_all_migrations(&empty_archive.get().unwrap(), root.path()).unwrap();
@@ -691,7 +690,7 @@ async fn failed_usage_projection_yields_no_activity(cx: &mut gpui_kit::TestAppCo
 }
 
 #[gpui_kit::test]
-async fn workbench_folds_stored_source_aliases_without_inventing_daily_bars(
+async fn workbench_folds_stored_source_aliases_into_one_daily_series(
     cx: &mut gpui_kit::TestAppContext,
 ) {
     cx.executor().allow_parking();
@@ -775,8 +774,87 @@ async fn workbench_folds_stored_source_aliases_without_inventing_daily_bars(
     );
     assert_eq!(pi.requests, 7);
     assert_eq!(pi.tokens, 70);
-    assert!(pi.requests_by_day.is_empty());
+    // 固定四字段没有 Pi，它的每日序列同样完整。
+    assert_eq!(pi.requests_by_day, [0, 0, 0, 0, 0, 0, 7]);
     assert_eq!(report.other_requests, 7);
+    owner.shutdown();
+}
+
+#[test]
+fn workbench_reports_a_dense_daily_series_for_every_recorded_source() {
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let paths = create_projection_db(&root.path().join("llmusage"));
+    let requests = InsightsRequests::new(&services(&owner, root.path()));
+
+    // 没有任何记录：没有来源，逐日读数仍覆盖整个范围。
+    let empty = requests.read_workbench(7).unwrap();
+    assert_eq!(empty.requests, 0);
+    assert!(empty.platforms.is_empty());
+    assert_eq!(empty.days.len(), 7);
+
+    let pool = database::create_pool(&paths.db_path, None).unwrap();
+    let conn = pool.get().unwrap();
+    // 8 个来源；Codex 是 Claude 的 40 倍，Grok 最少，范围外的记录不计入。
+    for (source, days_ago, requests) in [
+        ("codex", 6, 100),
+        ("codex", 0, 300),
+        ("claude", 2, 4),
+        ("claude", 1, 6),
+        ("claude", 7, 900),
+        ("antigravity_app", 5, 9),
+        ("opencode", 4, 8),
+        ("kimi_code", 3, 7),
+        ("pi", 3, 6),
+        ("zcode", 3, 5),
+        ("grok", 1, 1),
+    ] {
+        seed_bucket(
+            &conn,
+            &SeedBucket {
+                source: source.into(),
+                hour_start: noon_days_before_report_day(days_ago),
+                event_count: requests,
+                total_tokens: requests * 10,
+                ..Default::default()
+            },
+        );
+    }
+    drop(conn);
+    drop(pool);
+    let report = requests.read_workbench(7).unwrap();
+    let series: Vec<(&str, i64, &[i64])> = report
+        .platforms
+        .iter()
+        .map(|source| {
+            (
+                source.id.as_str(),
+                source.requests,
+                source.requests_by_day.as_slice(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        series,
+        [
+            ("codex", 400, &[100, 0, 0, 0, 0, 0, 300][..]),
+            ("claude", 10, &[0, 0, 0, 0, 4, 6, 0]),
+            ("antigravity", 9, &[0, 9, 0, 0, 0, 0, 0]),
+            ("opencode", 8, &[0, 0, 8, 0, 0, 0, 0]),
+            ("kimi_code", 7, &[0, 0, 0, 7, 0, 0, 0]),
+            ("pi", 6, &[0, 0, 0, 6, 0, 0, 0]),
+            ("zcode", 5, &[0, 0, 0, 5, 0, 0, 0]),
+            ("grok", 1, &[0, 0, 0, 0, 0, 1, 0]),
+        ]
+    );
+    assert_eq!((report.requests, report.tokens), (446, 4460));
+    // 图表的四个固定来源读数与各自的每日序列一致，其余计入“未画入”。
+    let last = report.days.last().unwrap();
+    assert_eq!(
+        (last.claude, last.codex, last.antigravity, last.opencode),
+        (0, 300, 0, 0)
+    );
+    assert_eq!(report.other_requests, 19);
     owner.shutdown();
 }
 

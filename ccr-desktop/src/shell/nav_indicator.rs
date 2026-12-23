@@ -42,8 +42,17 @@ pub struct NavRowStyle {
     pub indicator: gpui_kit::Hsla,
 }
 
+/// Row style on the content `sheet` (the Settings rail and in-page lists).
 pub fn row_style(cx: &App) -> NavRowStyle {
-    let nav = theme::nav_colors(cx);
+    style(theme::nav_colors(cx), cx)
+}
+
+/// Row style of the main sidebar, which paints directly on the window material.
+pub fn sidebar_row_style(cx: &App) -> NavRowStyle {
+    style(theme::sidebar_nav_colors(cx), cx)
+}
+
+fn style(nav: theme::NavColors, cx: &App) -> NavRowStyle {
     NavRowStyle {
         hover: nav.hover,
         pressed: nav.pressed,

@@ -38,7 +38,7 @@ use gpui_kit::{
 /// Minimum height of a standard setting card or expander header (`64px`).
 pub const CARD_MIN_HEIGHT: f32 = 64.;
 /// Corner radius of a setting card (`8px`).
-pub const CARD_RADIUS: f32 = 8.;
+pub const CARD_RADIUS: f32 = theme::CARD_RADIUS;
 /// Size of the leading monochrome icon in a setting card (`18px`).
 pub const CARD_ICON_SIZE: f32 = 18.;
 /// Minimum horizontal room kept for title/description before the trailing

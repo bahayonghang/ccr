@@ -7,13 +7,13 @@ use super::{compact_count, grouped, platform_title};
 use crate::{
     features::{
         usage_copy::{self, ChangeCopy, ChangeOutcome},
-        workbench::format_recorded_cost,
+        workbench::{self, format_recorded_cost},
     },
     locales::Language,
     runtime::insights::{SessionScope, WorkbenchDay, WorkbenchPlatform, WorkbenchReport},
     theme,
 };
-use ccr_app::usage::home::HomeInsightsSnapshot;
+use ccr_app::{runtime::Platform, usage::home::HomeInsightsSnapshot};
 use ccr_usage::{RecordedCost, UsagePeriodSummary};
 use chrono::NaiveDate;
 use gpui_kit::SharedString;
@@ -51,7 +51,7 @@ fn series_title(id: &'static str) -> &'static str {
 pub(super) struct OverviewReadModel {
     pub(super) header: HeaderModel,
     pub(super) kpis: KpiBandModel,
-    pub(super) platforms: Option<PlatformBandModel>,
+    pub(super) platforms: PlatformListModel,
     pub(super) chart: DailyChartModel,
     pub(super) heat: Option<HeatModel>,
     pub(super) insights: Option<InsightsModel>,
@@ -450,138 +450,197 @@ pub(super) fn format_average(value: f64) -> String {
     }
 }
 
-/// Precomputed platform sparkline bar height and peak marker.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct SparklineBarModel {
-    pub(super) height: f32,
-    pub(super) is_peak: bool,
+/// 有工作台的平台，按侧栏顺序。只要有记录就单独成行。
+const WORKBENCH_PLATFORMS: [Platform; 5] = [
+    Platform::Claude,
+    Platform::Codex,
+    Platform::Grok,
+    Platform::Gemini,
+    Platform::OpenCode,
+];
+/// 平台行上限；合计行与“没有记录”说明不占名额。
+const PLATFORM_ROW_LIMIT: usize = 6;
+
+fn workbench_platform(source: &str) -> Option<Platform> {
+    WORKBENCH_PLATFORMS
+        .into_iter()
+        .find(|platform| workbench::source(*platform).is_some_and(|kind| kind.as_str() == source))
 }
 
-/// Precomputed inline metric row inside a recorded platform cell.
-pub(super) struct InlineMetricModel {
-    pub(super) id: SharedString,
-    pub(super) label: &'static str,
-    pub(super) short: SharedString,
+/// Requests and share of one comparison row, plus its full accessible name.
+pub(super) struct PlatformReadingModel {
+    pub(super) requests: SharedString,
+    pub(super) share: SharedString,
     pub(super) description: SharedString,
 }
 
-/// Platform with daily records rendered as a sparkline cell.
-pub(super) struct RecordedPlatformModel {
-    pub(super) platform_id: SharedString,
-    pub(super) title: SharedString,
-    pub(super) sparkline_bars: Arc<[SparklineBarModel]>,
-    pub(super) sparkline_compact_gap: bool,
-    pub(super) requests: InlineMetricModel,
-    pub(super) tokens: InlineMetricModel,
-}
-
-/// Platform without daily records summarized in the "Other sources" cell.
-pub(super) struct QuietPlatformModel {
-    pub(super) id: SharedString,
-    pub(super) description: SharedString,
-}
-
-/// Precomputed platform band partition and copy.
-pub(super) struct PlatformBandModel {
-    pub(super) recorded: Vec<RecordedPlatformModel>,
-    pub(super) quiet: Vec<QuietPlatformModel>,
-    pub(super) other_sources_heading: &'static str,
-}
-
-fn build_platforms(report: &WorkbenchReport, language: Language) -> Option<PlatformBandModel> {
-    if report.platforms.is_empty() {
-        return None;
-    }
-    let zh = is_zh(language);
-    let requests_label = pick(language, "Requests", "请求");
-    let tokens_label = pick(language, "Tokens", "Token");
-    let mut recorded = Vec::new();
-    let mut quiet = Vec::new();
-    for platform in &report.platforms {
-        if platform.requests_by_day.iter().any(|value| *value > 0) {
-            recorded.push(build_recorded_platform(
-                platform,
-                requests_label,
-                tokens_label,
-            ));
+impl PlatformReadingModel {
+    fn new(name: &str, requests: i64, total: i64, language: Language) -> Self {
+        let share = share_text(requests, total);
+        let description = if is_zh(language) {
+            format!("{name} · {} 次请求 · 占比 {share}", grouped(requests))
         } else {
-            quiet.push(build_quiet_platform(platform, zh));
+            format!(
+                "{name} · {} requests · {share} of requests",
+                grouped(requests)
+            )
+        };
+        Self {
+            requests: count_reading(requests).into(),
+            share: share.into(),
+            description: description.into(),
         }
     }
-    if recorded.is_empty() && quiet.is_empty() {
-        return None;
-    }
-    Some(PlatformBandModel {
-        recorded,
-        quiet,
-        other_sources_heading: pick(language, "Other sources", "其他来源"),
-    })
 }
 
-fn build_recorded_platform(
-    platform: &WorkbenchPlatform,
-    requests_label: &'static str,
-    tokens_label: &'static str,
-) -> RecordedPlatformModel {
-    let max = platform.requests_by_day.iter().copied().max().unwrap_or(0);
-    let sparkline_bars = if max == 0 {
-        Vec::new()
-    } else {
-        platform
-            .requests_by_day
+/// One listed source. `daily` keeps raw values: bar heights depend on the painted size.
+pub(super) struct PlatformRowModel {
+    pub(super) id: SharedString,
+    pub(super) trend_id: SharedString,
+    pub(super) source: SharedString,
+    pub(super) title: SharedString,
+    pub(super) daily: Arc<[i64]>,
+    pub(super) reading: PlatformReadingModel,
+    /// Workbench opened by the row; `None` keeps the row read-only.
+    pub(super) destination: Option<Platform>,
+}
+
+/// Sources beyond the row limit, merged into one line.
+pub(super) struct PlatformRestModel {
+    pub(super) title: SharedString,
+    pub(super) reading: PlatformReadingModel,
+}
+
+/// Precomputed platform comparison list.
+pub(super) struct PlatformListModel {
+    pub(super) rows: Vec<PlatformRowModel>,
+    /// 所有趋势图共用的最大单日请求数。
+    pub(super) daily_max: i64,
+    pub(super) scale_note: Option<SharedString>,
+    pub(super) rest: Option<PlatformRestModel>,
+    /// 没有记录的工作台平台，合并成一行文字。
+    pub(super) unrecorded: Option<SharedString>,
+}
+
+fn build_platforms(report: &WorkbenchReport, language: Language) -> PlatformListModel {
+    let zh = is_zh(language);
+    let mut recorded: Vec<&WorkbenchPlatform> = report
+        .platforms
+        .iter()
+        .filter(|platform| platform.requests > 0)
+        .collect();
+    recorded.sort_by_key(|platform| std::cmp::Reverse(platform.requests));
+    let total = recorded.iter().map(|platform| platform.requests).sum();
+
+    // 工作台平台先占名额，其他来源按请求数补满；两组都保持原有的请求数顺序。
+    let reserved = recorded
+        .iter()
+        .filter(|platform| workbench_platform(&platform.id).is_some())
+        .count();
+    let mut free = PLATFORM_ROW_LIMIT.saturating_sub(reserved);
+    let (listed, rest): (Vec<_>, Vec<_>) = recorded.into_iter().partition(|platform| {
+        if workbench_platform(&platform.id).is_some() {
+            return true;
+        }
+        let fits = free > 0;
+        free = free.saturating_sub(1);
+        fits
+    });
+
+    let daily_max = listed
+        .iter()
+        .flat_map(|platform| platform.requests_by_day.iter().copied())
+        .max()
+        .unwrap_or(0);
+    let scale_note = (daily_max > 0).then(|| {
+        if zh {
+            format!("同一刻度 · 单日最高 {} 次请求", grouped(daily_max))
+        } else {
+            format!(
+                "Shared scale · peak {} requests in a day",
+                grouped(daily_max)
+            )
+        }
+        .into()
+    });
+    let missing: Vec<_> = WORKBENCH_PLATFORMS
+        .into_iter()
+        .filter(|platform| {
+            !listed
+                .iter()
+                .any(|row| workbench_platform(&row.id) == Some(*platform))
+        })
+        .map(workbench::name)
+        .collect();
+    PlatformListModel {
+        rows: listed
             .iter()
-            .copied()
-            .map(|value| {
-                let height = if value == 0 {
-                    0.
-                } else {
-                    (value as f32 / max as f32 * (theme::SPARK_HEIGHT - 2.)).max(1.)
-                };
-                SparklineBarModel {
-                    height,
-                    is_peak: value == max,
-                }
-            })
-            .collect()
-    };
-    RecordedPlatformModel {
-        platform_id: SharedString::from(platform.id.clone()),
-        title: platform_title(&platform.id).into(),
-        sparkline_compact_gap: platform.requests_by_day.len() > 30,
-        sparkline_bars: Arc::from(sparkline_bars),
-        requests: InlineMetricModel {
-            id: format!("overview-{}-requests", platform.id).into(),
-            label: requests_label,
-            short: compact_count(platform.requests).into(),
-            description: format!("{requests_label}: {}", grouped(platform.requests)).into(),
-        },
-        tokens: InlineMetricModel {
-            id: format!("overview-{}-tokens", platform.id).into(),
-            label: tokens_label,
-            short: compact_count(platform.tokens).into(),
-            description: format!("{tokens_label}: {}", grouped(platform.tokens)).into(),
-        },
+            .map(|platform| build_platform_row(platform, total, language))
+            .collect(),
+        daily_max,
+        scale_note,
+        rest: (!rest.is_empty()).then(|| build_platform_rest(&rest, total, language)),
+        unrecorded: (!missing.is_empty()).then(|| {
+            if zh {
+                format!("没有记录：{}", missing.join("、"))
+            } else {
+                format!("No records: {}", missing.join(", "))
+            }
+            .into()
+        }),
     }
 }
 
-fn build_quiet_platform(platform: &WorkbenchPlatform, zh: bool) -> QuietPlatformModel {
-    let name = platform_title(&platform.id);
-    // 有总数但无逐日明细时保留真实总数；无记录时只写原因，不铺 0。
-    let description = match (platform.requests > 0, zh) {
-        (true, true) => format!(
-            "{name} · {} 次请求 · 无逐日明细",
-            grouped(platform.requests)
-        ),
-        (true, false) => format!(
-            "{name} · {} requests · daily split unavailable",
-            grouped(platform.requests)
-        ),
-        (false, true) => format!("{name} · 无请求"),
-        (false, false) => format!("{name} · no requests"),
+fn build_platform_row(
+    platform: &WorkbenchPlatform,
+    total: i64,
+    language: Language,
+) -> PlatformRowModel {
+    let title = platform_title(&platform.id);
+    PlatformRowModel {
+        id: format!("overview-platform-{}", platform.id).into(),
+        trend_id: format!("overview-platform-{}-trend", platform.id).into(),
+        source: platform.id.clone().into(),
+        daily: Arc::from(platform.requests_by_day.as_slice()),
+        reading: PlatformReadingModel::new(&title, platform.requests, total, language),
+        destination: workbench_platform(&platform.id),
+        title: title.into(),
+    }
+}
+
+fn build_platform_rest(
+    rest: &[&WorkbenchPlatform],
+    total: i64,
+    language: Language,
+) -> PlatformRestModel {
+    let title = match (rest.len(), is_zh(language)) {
+        (count, true) => format!("其余 {count} 个来源"),
+        (1, false) => "1 other source".into(),
+        (count, false) => format!("{count} other sources"),
     };
-    QuietPlatformModel {
-        id: format!("overview-other-{}", platform.id).into(),
-        description: description.into(),
+    let requests = rest.iter().map(|platform| platform.requests).sum();
+    PlatformRestModel {
+        reading: PlatformReadingModel::new(&title, requests, total, language),
+        title: title.into(),
+    }
+}
+
+/// 整数百分比；不足 1% 时写“<1%”，不写成 0。
+fn share_text(requests: i64, total: i64) -> String {
+    let percent = requests as f64 / total.max(1) as f64 * 100.;
+    if percent < 1. {
+        "<1%".into()
+    } else {
+        format!("{percent:.0}%")
+    }
+}
+
+/// Exact count, compacted only once it no longer fits a list column.
+fn count_reading(requests: i64) -> String {
+    if requests.abs() >= 10_000_000 {
+        compact_count(requests)
+    } else {
+        grouped(requests)
     }
 }
 
@@ -1334,11 +1393,6 @@ fn build_leaders_board(
         .into_iter()
         .enumerate()
         .map(|(index, (label, full, requests))| {
-            let count_text = if requests.abs() >= 10_000_000 {
-                compact_count(requests)
-            } else {
-                grouped(requests)
-            };
             let detail = format!("{full} · {} {requests_word}", grouped(requests));
             LeaderRowModel {
                 id: format!("overview-leader-{index}").into(),
@@ -1346,7 +1400,7 @@ fn build_leaders_board(
                 #[cfg(test)]
                 full: full.into(),
                 detail: detail.into(),
-                count_text: count_text.into(),
+                count_text: count_reading(requests).into(),
                 share: (requests as f32 / top as f32).clamp(0.01, 1.),
             }
         })

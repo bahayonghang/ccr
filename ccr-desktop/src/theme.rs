@@ -27,6 +27,8 @@ pub const TRANSCRIPT_TURN_GAP: f32 = 24.;
 pub const SELECTION_RADIUS: f32 = 4.;
 pub const INPUT_RADIUS: f32 = 8.;
 pub const PANEL_RADIUS: f32 = 12.;
+/// Translucent `card-bg` cards: Settings cards and Overview panels.
+pub const CARD_RADIUS: f32 = 8.;
 pub const PILL_RADIUS: f32 = 9999.;
 /// 分段胶囊容器角：32px 选项 + 3px 内边距 + 1px 亮边的一半，换行时与内侧 pill 同心。
 pub const CAPSULE_RADIUS: f32 = 20.;
@@ -58,8 +60,8 @@ pub const OVERVIEW_CHART_HEIGHT: f32 = 216.;
 pub const CHART_BAR_RADIUS: f32 = 2.;
 /// 图表系列相对平台身份色的饱和度系数；身份色相不变，只降低饱和度。
 pub const CHART_SERIES_SATURATION: f32 = 0.72;
-pub const SPARK_CELL_MIN_WIDTH: f32 = 158.;
-pub const SPARK_HEIGHT: f32 = 34.;
+/// 平台对比的行高，含 1px 分隔线。
+pub const PLATFORM_ROW_HEIGHT: f32 = 46.;
 /// 非交互状态标签高度；4px 角矩形，与 pill 形状的筛选 chip 区分可点与不可点。
 pub const TAG_HEIGHT: f32 = 22.;
 pub const FILTER_CHIP_HEIGHT: f32 = 28.;
@@ -271,6 +273,8 @@ impl ColorScheme {
 }
 
 const LIGHT_WINDOW_BG: u32 = 0xf3f3f3;
+/// 侧栏次要文字；见 [`sidebar_muted`]。
+const LIGHT_SIDEBAR_MUTED: u32 = 0x525252;
 const DARK_WINDOW_BG: u32 = 0x202020;
 const OLED_WINDOW_BG: u32 = 0x000000;
 
@@ -503,18 +507,6 @@ pub fn refresh_os_accent(cx: &mut App) {
 /// The installed token chain in the current colour scheme and material plan.
 pub fn layers(cx: &App) -> Layers {
     Layers::for_scheme(color_scheme(cx), installed_plan(cx))
-}
-
-/// Neutral non-peak sparkline bars retain graphic contrast (≥3:1) on the
-/// reading surface while staying visually lighter than platform peaks in Light
-/// mode (notably Antigravity #617081).
-pub fn sparkline_neutral(mode: ThemeMode) -> Hsla {
-    let color = if mode.is_dark() {
-        palette(mode).muted
-    } else {
-        0x8e8e8e
-    };
-    rgb(color).into()
 }
 
 /// Opaque inks and the derived opaque reading roles of one theme mode.
@@ -755,8 +747,29 @@ pub fn nav_alphas(mode: ThemeMode) -> [f32; 3] {
     }
 }
 
-/// Neutral Fluent navigation row fills (shared by the main sidebar and
-/// Settings rail). Selection uses the neutral `nav_selection` fill paired with
+/// Navigation row fills of the main sidebar, which sits directly on the window
+/// material: the same tints as [`nav_colors`], pre-composited onto `window-bg`
+/// instead of `sheet` when the window is opaque.
+pub fn sidebar_nav_colors(cx: &App) -> NavColors {
+    let scheme = color_scheme(cx);
+    let translucent = installed_plan(cx).uses_translucent_tokens();
+    let l = Layers::for_scheme(scheme, MaterialPlan::Mica);
+    let fill = |tint: Tint| {
+        if translucent && !scheme.is_oled() {
+            tint.color()
+        } else {
+            tint.over(l.window_bg).color()
+        }
+    };
+    NavColors {
+        hover: fill(l.hover),
+        pressed: fill(l.press),
+        selected: fill(l.nav_selection),
+    }
+}
+
+/// Neutral Fluent navigation row fills for rows hosted on `sheet` (the Settings
+/// rail and session list). Selection uses the neutral `nav_selection` fill paired with
 /// the `3px` left accent pill (`shell::nav_indicator`).
 pub fn nav_colors(cx: &App) -> NavColors {
     let l = layers(cx);
@@ -764,6 +777,38 @@ pub fn nav_colors(cx: &App) -> NavColors {
         hover: l.hover.color(),
         pressed: l.press.color(),
         selected: l.nav_selection.color(),
+    }
+}
+
+/// Secondary ink of the main sidebar (group headings, brand context, version and
+/// the Settings summary).
+///
+/// 侧栏直接落在窗口材质上，浅色 Mica Alt 的底色比内容区面层暗，普通 muted 在选区与悬停底上不足
+/// 4.5:1，所以浅色单独加深一档；深色与 OLED 沿用 muted。
+pub fn sidebar_muted(cx: &App) -> Hsla {
+    if color_scheme(cx).is_dark() {
+        Theme::global(cx).muted_foreground
+    } else {
+        rgb(LIGHT_SIDEBAR_MUTED).into()
+    }
+}
+
+/// 系统材质合成后的窗口底色样本（DESIGN.md「系统材质样本」）：亮、暗、彩色。它们是材质输出，
+/// 不是壁纸原色；侧栏直接落在上面，内容区与概览卡片再依次叠加 `sheet` 和 `card-bg`。
+#[cfg(test)]
+pub(crate) fn material_samples(mode: ThemeMode) -> [(&'static str, u32); 3] {
+    if mode.is_dark() {
+        [
+            ("bright material", 0x241e20),
+            ("dim material", 0x0a0a0a),
+            ("tinted material", 0x1d000b),
+        ]
+    } else {
+        [
+            ("bright material", 0xf5f2f6),
+            ("dim material", 0xdadada),
+            ("tinted material", 0xe1d6db),
+        ]
     }
 }
 
@@ -776,7 +821,7 @@ pub fn platform_color(id: &str, mode: ThemeMode) -> Hsla {
         "grok" => (0x726985, 0xb9abd7),
         "antigravity" | "gemini" => (0x617081, 0xa9c1dc),
         "opencode" => (0x735f52, 0xc9b6a8),
-        // 会话家族 id 是 kimi，用量来源 id 是 kimi_code（概览平台带与图表系列）。
+        // 会话家族 id 是 kimi，用量来源 id 是 kimi_code（平台对比与图表系列）。
         "kimi" | "kimi_code" => (0xa3467f, 0xd775ae),
         "pi" => (0x7b56b0, 0xac88e7),
         _ => return rgb(palette(mode).muted).into(),
@@ -1057,8 +1102,7 @@ pub fn install_chain(cx: &mut App) {
 /// | `scrim` | `overlay` |
 /// | `sheet-edge` | `border`, `sidebar_border`, `title_bar_border`, `status_bar_border` |
 /// | `control-edge` | `input` |
-/// | `sheet` | `sidebar` |
-/// | transparent (on the material) | `title_bar`, `status_bar` |
+/// | transparent (on the material) | `sidebar`, `title_bar`, `status_bar` |
 fn apply_palette(cx: &mut App) {
     font_catalog(cx);
     let font_family = native_font(cx);
@@ -1126,7 +1170,7 @@ fn apply_palette(cx: &mut App) {
         c.secondary_active = l.press.color();
         c.accent = l.hover.color();
         c.accent_foreground = color(p.text);
-        c.sidebar = l.sheet.color();
+        c.sidebar = clear;
         c.sidebar_foreground = color(p.text);
         c.sidebar_border = l.sheet_edge.color();
         c.sidebar_accent = l.hover.color();
@@ -1457,6 +1501,78 @@ mod tests {
         }
     }
 
+    /// #409：Mica / Mica Alt 合成后的亮、暗、彩色底色上，按实际绘制顺序叠加后逐层检查：侧栏直接
+    /// 落在材质上，页头落在 `sheet`，概览面板落在 `sheet → card-bg`。只检查各层真实出现的墨水。
+    #[gpui_kit::test]
+    fn sidebar_sheet_and_cards_keep_contrast_over_system_material_samples(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            init(cx);
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                Theme::change(mode, None, cx);
+                apply_palette(cx);
+                let p = palette(mode);
+                let l = Layers::mica(mode);
+                let sidebar_muted = gpui_kit::Rgba::from(sidebar_muted(cx));
+                let sidebar_muted = [sidebar_muted.r, sidebar_muted.g, sidebar_muted.b]
+                    .map(|c| f64::from(c) * 255.);
+                let ring = |host: Rgb| contrast(composite(host, (p.focus, 0.5)), host);
+                for (sample, color) in material_samples(mode) {
+                    let material = channels(color);
+                    let sheet = composite(material, tint(l.sheet));
+                    let card = composite(sheet, tint(l.card_bg));
+                    let label = |what: &str| format!("{mode:?} {sample} {what}");
+                    // 侧栏：静止、悬停、按下与选中底。
+                    let mut rows = vec![("sidebar", material)];
+                    for (name, fill) in [
+                        ("sidebar hover", l.hover),
+                        ("sidebar press", l.press),
+                        ("sidebar selected", l.nav_selection),
+                    ] {
+                        rows.push((name, composite(material, tint(fill))));
+                    }
+                    assert_min(&label("name"), p.text, &rows, 4.5);
+                    for (name, row) in &rows {
+                        let ratio = contrast(sidebar_muted, *row);
+                        assert!(ratio >= 4.5, "{}: {ratio:.3}", label(name));
+                    }
+                    // 侧栏焦点环是整色边框，竖条是主色。
+                    assert_min(&label("sidebar focus"), p.focus, &rows, 3.);
+                    // 页头与面板文字。
+                    let surfaces = [("sheet", sheet), ("card", card)];
+                    for (role, ink) in [
+                        ("text", p.text),
+                        ("secondary", p.secondary_text),
+                        ("muted", p.muted),
+                        ("output", p.output),
+                        ("success", p.success),
+                        ("warning", p.warning),
+                        ("danger", p.danger),
+                        ("info", p.info),
+                    ] {
+                        assert_min(&label(role), ink, &surfaces, 4.5);
+                    }
+                    for preset in AccentPreset::ALL {
+                        let accent = accent::preset_palette(preset, mode.is_dark());
+                        assert_min(&label("accent pill"), accent.primary, &rows, 3.);
+                        assert_min(&label("accent text"), accent.text, &surfaces, 4.5);
+                    }
+                    for (name, host) in surfaces {
+                        // 分段胶囊的未选中文字落在 well 上；Kit 焦点环以半透明绘制。
+                        let well = composite(host, tint(l.well));
+                        assert_min(&label("tab"), p.secondary_text, &[(name, well)], 4.5);
+                        assert!(ring(host) >= 3., "{}: ring", label(name));
+                        assert!(ring(well) >= 3., "{}: ring on well", label(name));
+                        let edge = composite(host, tint(l.control_edge));
+                        assert!(contrast(edge, host) >= 3., "{}: edge", label(name));
+                    }
+                }
+            }
+        });
+    }
+
     #[test]
     fn tonal_states_deepen_monotonically_over_every_host() {
         for mode in [ThemeMode::Light, ThemeMode::Dark] {
@@ -1579,27 +1695,6 @@ mod tests {
         assert_eq!(
             tabular_figures().tag_value_list(),
             &[("tnum".to_string(), 1)]
-        );
-    }
-
-    #[test]
-    fn neutral_sparkline_bars_keep_graphic_contrast_on_reading_surface() {
-        let to_rgb = |color: Hsla| {
-            let rgba = gpui_kit::Rgba::from(color);
-            [rgba.r, rgba.g, rgba.b].map(|c| f64::from(c) * 255.)
-        };
-        for mode in [ThemeMode::Light, ThemeMode::Dark] {
-            let ink = to_rgb(sparkline_neutral(mode));
-            assert!(contrast(ink, channels(palette(mode).surface)) >= 3.);
-        }
-        // 浅色非峰值柱须明显浅于 Antigravity 峰值身份色，避免峰/非峰柱视觉混淆。
-        let light_neutral = to_rgb(sparkline_neutral(ThemeMode::Light));
-        let light_antigravity = to_rgb(platform_color("antigravity", ThemeMode::Light));
-        assert!(luminance(light_neutral) > luminance(light_antigravity));
-        assert!(
-            contrast(light_neutral, light_antigravity) >= 1.5,
-            "light sparkline_neutral too close to Antigravity peak: {:.3}:1",
-            contrast(light_neutral, light_antigravity)
         );
     }
 
@@ -1778,7 +1873,7 @@ mod tests {
                     assert_eq!(kit.popover.a, 1., "{label}");
                     assert_eq!(kit.muted, expected.well.color(), "{label}");
                     assert_eq!(kit.border, expected.sheet_edge.color(), "{label}");
-                    assert_eq!(kit.sidebar, expected.sheet.color(), "{label}");
+                    assert_eq!(kit.sidebar.a, 0., "{label}: sidebar shows the material");
                     assert_eq!(kit.input, expected.control_edge.color(), "{label}");
                     assert_eq!(kit.secondary_hover, expected.hover.color(), "{label}");
                     assert!(!Theme::global(cx).shadow, "{label}: no component shadows");

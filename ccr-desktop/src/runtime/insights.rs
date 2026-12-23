@@ -33,8 +33,8 @@ use ccr_app::{
 use ccr_db::database::{self, DbPool};
 use ccr_store::sessions::{AgentSessionProviderRegistry, AgentSessionProviderStatus};
 use ccr_usage::{
-    AppPaths, HomeOverviewPlatformStats, HomeOverviewSeriesItem, LogsPage, LogsQuery, QueryFilter,
-    RecordedCost, SourceKind, UsageError, UsageRecordContext,
+    AppPaths, LogsPage, LogsQuery, QueryFilter, RecordedCost, SourceDailySeries, SourceKind,
+    UsageError, UsageRecordContext,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use std::{
@@ -198,6 +198,7 @@ pub struct WorkbenchReport {
     /// `None` there means the previous period could not be read.
     pub previous_session_count: Option<i64>,
     pub other_requests: i64,
+    /// Every source with records in the range, most requests first.
     pub platforms: Vec<WorkbenchPlatform>,
     pub days: Vec<WorkbenchDay>,
     /// All-history activity; `None` only when the usage projection cannot be read.
@@ -209,6 +210,8 @@ pub struct WorkbenchPlatform {
     pub id: String,
     pub requests: i64,
     pub tokens: i64,
+    /// One value per day of the range, aligned with [`WorkbenchReport::days`];
+    /// the values add up to `requests`.
     pub requests_by_day: Vec<i64>,
 }
 
@@ -221,109 +224,59 @@ pub struct WorkbenchDay {
     pub opencode: i64,
 }
 
-fn platform_stats(
-    map: &BTreeMap<String, HomeOverviewPlatformStats>,
-    key: &str,
-) -> HomeOverviewPlatformStats {
-    map.get(key).cloned().unwrap_or_default()
+/// `[since, until]` 的每个本地日，写成投影使用的 `YYYY-MM-DD`；最多 366 天。
+fn window_dates(since: NaiveDate, until: NaiveDate) -> Vec<String> {
+    since
+        .iter_days()
+        .take_while(|date| *date <= until)
+        .take(366)
+        .map(|date| date.format("%Y-%m-%d").to_string())
+        .collect()
 }
 
-fn dense_days(
-    series: &[HomeOverviewSeriesItem],
-    since: NaiveDate,
-    until: NaiveDate,
-) -> Vec<WorkbenchDay> {
-    let mut cursor = since;
-    let mut days = Vec::new();
-    loop {
-        let key = cursor.format("%Y-%m-%d").to_string();
-        let found = series.iter().find(|item| item.date == key);
-        days.push(WorkbenchDay {
-            label: key.get(5..10).unwrap_or(&key).to_string(),
-            claude: found.map(|item| item.claude.requests).unwrap_or(0),
-            codex: found.map(|item| item.codex.requests).unwrap_or(0),
-            antigravity: found.map(|item| item.antigravity.requests).unwrap_or(0),
-            opencode: found.map(|item| item.opencode.requests).unwrap_or(0),
-        });
-        if cursor >= until || days.len() == 366 {
-            break;
-        }
-        let Some(next) = cursor.succ_opt() else {
-            break;
-        };
-        cursor = next;
-    }
-    days
-}
-
-fn day_column(days: &[WorkbenchDay], pick: fn(&WorkbenchDay) -> i64) -> Vec<i64> {
-    days.iter().map(pick).collect()
-}
-
-fn canonical_source_id(raw: &str) -> String {
-    SourceKind::parse_id(raw)
-        .map(|kind| kind.as_str().to_string())
-        .unwrap_or_else(|| raw.to_string())
-}
-
-fn fold_platform_stats(
-    map: &BTreeMap<String, HomeOverviewPlatformStats>,
-) -> BTreeMap<String, HomeOverviewPlatformStats> {
-    let mut folded: BTreeMap<String, HomeOverviewPlatformStats> = BTreeMap::new();
-    for (id, stats) in map {
-        let entry = folded.entry(canonical_source_id(id)).or_default();
-        entry.requests += stats.requests;
-        entry.tokens += stats.tokens;
-        entry.sessions += stats.sessions;
-    }
-    folded
-}
-
-fn workbench_platforms(
-    map: &BTreeMap<String, HomeOverviewPlatformStats>,
-    days: &[WorkbenchDay],
-) -> Vec<WorkbenchPlatform> {
-    const PRIMARY: [&str; 4] = ["claude", "codex", "antigravity", "opencode"];
-    let map = fold_platform_stats(map);
-    let mut platforms = Vec::new();
-    for id in PRIMARY {
-        let stats = platform_stats(&map, id);
-        let requests_by_day = match id {
-            "claude" => day_column(days, |day| day.claude),
-            "codex" => day_column(days, |day| day.codex),
-            "antigravity" => day_column(days, |day| day.antigravity),
-            _ => day_column(days, |day| day.opencode),
-        };
-        // The fixed daily series only contains stored claude/codex/antigravity/opencode
-        // keys. Alias totals stay on the card and are left out of a zero sparkline.
-        let requests_by_day = if requests_by_day.iter().sum::<i64>() == stats.requests {
-            requests_by_day
-        } else {
-            Vec::new()
-        };
-        platforms.push(WorkbenchPlatform {
-            id: id.to_string(),
-            requests: stats.requests,
-            tokens: stats.tokens,
-            requests_by_day,
-        });
-    }
-    let mut extras: Vec<_> = map
-        .iter()
-        .filter(|(id, stats)| {
-            !PRIMARY.contains(&id.as_str()) && (stats.requests > 0 || stats.tokens > 0)
+/// 每个有记录的来源一项，每日请求补齐到整个范围。
+fn workbench_platforms(series: Vec<SourceDailySeries>, dates: &[String]) -> Vec<WorkbenchPlatform> {
+    series
+        .into_iter()
+        .map(|source| {
+            let by_date: BTreeMap<&str, i64> = source
+                .days
+                .iter()
+                .map(|day| (day.date.as_str(), day.requests))
+                .collect();
+            WorkbenchPlatform {
+                requests_by_day: dates
+                    .iter()
+                    .map(|date| by_date.get(date.as_str()).copied().unwrap_or(0))
+                    .collect(),
+                id: source.source,
+                requests: source.requests,
+                tokens: source.tokens,
+            }
         })
-        .collect();
-    extras.sort_by(|left, right| left.0.cmp(right.0));
-    for (id, stats) in extras {
-        platforms.push(WorkbenchPlatform {
-            id: id.clone(),
-            requests: stats.requests,
-            tokens: stats.tokens,
-            requests_by_day: Vec::new(),
-        });
-    }
-    platforms
+        .collect()
+}
+
+fn workbench_days(platforms: &[WorkbenchPlatform], dates: &[String]) -> Vec<WorkbenchDay> {
+    let requests = |id: &str, index: usize| {
+        platforms
+            .iter()
+            .find(|platform| platform.id == id)
+            .and_then(|platform| platform.requests_by_day.get(index))
+            .copied()
+            .unwrap_or(0)
+    };
+    dates
+        .iter()
+        .enumerate()
+        .map(|(index, date)| WorkbenchDay {
+            label: date.get(5..10).unwrap_or(date).to_string(),
+            claude: requests("claude", index),
+            codex: requests("codex", index),
+            antigravity: requests("antigravity", index),
+            opencode: requests("opencode", index),
+        })
+        .collect()
 }
 
 pub enum InsightsQuery {
@@ -701,9 +654,9 @@ impl InsightsRequests {
             ..QueryFilter::default()
         };
         // 当前读数与上一周期取自同一个数据库版本，导入期间也不会错位。
-        let (home, recorded_cost, comparison) = dashboard.with_read_snapshot(|dashboard| {
+        let (series, recorded_cost, comparison) = dashboard.with_read_snapshot(|dashboard| {
             Ok((
-                dashboard.home_overview(&filter)?,
+                dashboard.source_daily_series(&filter)?,
                 dashboard
                     .recorded_cost(&filter)
                     .unwrap_or(RecordedCost::Unavailable),
@@ -725,16 +678,19 @@ impl InsightsRequests {
                 }
             },
         };
-        let series = dense_days(&home.series, since, as_of);
-        let drawn_requests: i64 = series
+        let dates = window_dates(since, as_of);
+        let platforms = workbench_platforms(series, &dates);
+        let days_by_source = workbench_days(&platforms, &dates);
+        let requests: i64 = platforms.iter().map(|platform| platform.requests).sum();
+        let drawn_requests: i64 = days_by_source
             .iter()
             .map(|day| day.claude + day.codex + day.antigravity + day.opencode)
             .sum();
         Ok(WorkbenchReport {
             as_of: as_of.format("%Y-%m-%d").to_string(),
             window_days: days,
-            requests: home.summary.total_requests,
-            tokens: home.summary.total_tokens,
+            requests,
+            tokens: platforms.iter().map(|platform| platform.tokens).sum(),
             recorded_cost,
             comparison,
             sessions_indexed: matches!(
@@ -744,9 +700,9 @@ impl InsightsRequests {
             session_count,
             session_scope,
             previous_session_count,
-            other_requests: home.summary.total_requests.saturating_sub(drawn_requests),
-            platforms: workbench_platforms(&home.by_platform, &series),
-            days: series,
+            other_requests: requests.saturating_sub(drawn_requests),
+            platforms,
+            days: days_by_source,
             activity,
         })
     }

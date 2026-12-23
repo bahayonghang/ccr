@@ -45,6 +45,8 @@ pub enum OverviewLink {
     Install,
     /// Agent 会话页；是否在后台更新归档由该页按现有规则决定。
     Sessions,
+    /// The workbench of one platform.
+    Platform(Platform),
 }
 
 struct CachedReadModel {
@@ -99,7 +101,6 @@ pub struct OverviewView {
     pending: Option<OverviewLink>,
     show_exact: bool,
     scroll: ScrollHandle,
-    platform_scroll: ScrollHandle,
     exact_scroll: chart::ExactScrollHandle,
     exact_x_scroll: ScrollHandle,
     exact_rows: Vec<(FocusHandle, Subscription)>,
@@ -143,7 +144,6 @@ impl OverviewView {
             pending: None,
             show_exact: false,
             scroll: ScrollHandle::new(),
-            platform_scroll: ScrollHandle::new(),
             exact_scroll: chart::ExactScrollHandle::new(),
             exact_x_scroll: ScrollHandle::new(),
             exact_rows: Vec::new(),
@@ -471,7 +471,6 @@ impl OverviewView {
         self.clear_hover_tooltips();
         self.exact_scroll.set_offset(Default::default());
         self.exact_x_scroll.set_offset(Default::default());
-        self.platform_scroll.set_offset(Default::default());
         self.heat_scroll
             .set_offset(point(px(-activity::HEAT_MAX_SCROLL), px(0.)));
     }
@@ -608,7 +607,7 @@ impl Render for OverviewView {
             .flex()
             .flex_col()
             .overflow_y_scroll()
-            // 仅响应纵轴滚轮，避免横向滚动平台带或热力图时事件冒泡带动整页纵滚。
+            // 仅响应纵轴滚轮，避免横向滚动热力图时事件冒泡带动整页纵滚。
             .restrict_scroll_to_axis()
             .track_scroll(&self.scroll)
             .p(px(geometry.padding))
@@ -677,9 +676,7 @@ impl Render for OverviewView {
         }
         if let Some(model) = model_ref {
             root = root.child(kpis::render_kpis(&model.kpis, geometry.stacked, cx));
-            if let Some(band) = model.platforms.as_ref() {
-                root = root.child(platforms::render_platforms(band, &self.platform_scroll, cx));
-            }
+            root = root.child(self.platform_list(&model.platforms, cx));
         }
         root = root.child(self.main_column(model_ref, geometry, cx));
         if crate::frame_diagnostics::skip_insights() {
@@ -751,19 +748,44 @@ impl Geometry {
     }
 }
 
-/// 实色阅读面板：概览各模块共用同一描边、圆角和内边距。
-fn panel(id: &'static str, cx: &App) -> Node {
+/// 概览面板的底面：与设置页相同的 `card-bg` 卡片，也是最后一层半透明面。里面的绘图区、表格和
+/// 列表放进 [`reading_area`]，不再叠第二层卡片。
+fn card(id: &'static str, cx: &App) -> Node {
     div()
         .id(id)
         .test_support()
+        .bg(theme::layers(cx).card_bg.color())
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(px(theme::CARD_RADIUS))
+}
+
+/// 带统一内边距与纵向间距的卡片，概览的普通面板都用它。
+fn panel(id: &'static str, cx: &App) -> Node {
+    card(id, cx)
         .flex()
         .flex_col()
         .gap(px(theme::SECTION_GAP))
         .p(px(theme::SECTION_GAP))
+}
+
+/// 实色区左右与上下的外扩量；都不小于 4px 圆角，柱子、色块和焦点环不会伸出圆角。
+const READING_BLEED_X: f32 = theme::CONTROL_GAP;
+const READING_BLEED_Y: f32 = theme::SELECTION_RADIUS;
+
+/// 卡片内的实色阅读区：绘图区、表格和列表在任何材质下都不透明。
+/// 内边距与等量的负外边距相抵，底面借用卡片已有的留白，内容的位置和尺寸不变。
+fn reading_area(id: impl Into<gpui_kit::ElementId>, cx: &App) -> Node {
+    div()
+        .id(id)
+        .test_support()
+        .min_w_0()
+        .px(px(READING_BLEED_X))
+        .mx(px(-READING_BLEED_X))
+        .py(px(READING_BLEED_Y))
+        .my(px(-READING_BLEED_Y))
         .bg(cx.theme().background)
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(px(theme::PANEL_RADIUS))
+        .rounded(px(theme::SELECTION_RADIUS))
 }
 
 fn heading(label: &'static str) -> gpui_kit::Div {
