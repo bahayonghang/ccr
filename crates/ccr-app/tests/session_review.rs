@@ -126,15 +126,29 @@ fn isolated(root: &Path) -> (DbPool, AgentSessionProviderRegistry) {
     )
 }
 
-/// 记录此后对摘要表和来源表的每次写入，值没有变化的重写也算。
-/// 完整索引时间每次都会更新，所以不能再用整个库的 data_version 判断。
+/// 记录此后对归档各表的每次写入，值没有变化的重写也算。
+/// 只排除每次都会更新的完整索引时间，所以不能再用整个库的 data_version 判断。
 fn log_archive_writes(conn: &rusqlite::Connection) {
-    conn.execute_batch("CREATE TABLE archive_write_log(id INTEGER PRIMARY KEY)")
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master
+             WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+               AND name != 'usage_session_index_state'",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
         .unwrap();
     for table in ["usage_session_archive", "usage_session_source_state"] {
+        assert!(tables.iter().any(|name| name == table), "{table}");
+    }
+    conn.execute_batch("CREATE TABLE archive_write_log(id INTEGER PRIMARY KEY)")
+        .unwrap();
+    for table in tables {
         for event in ["INSERT", "UPDATE", "DELETE"] {
             conn.execute_batch(&format!(
-                "CREATE TRIGGER log_{table}_{event} AFTER {event} ON {table}
+                "CREATE TRIGGER \"log_{table}_{event}\" AFTER {event} ON \"{table}\"
                  BEGIN INSERT INTO archive_write_log VALUES (NULL); END"
             ))
             .unwrap();
