@@ -1,6 +1,4 @@
 //! Home workbench. Numbers come from the captured usage database and session archive.
-#[cfg(test)]
-use ccr_app::runtime::EnvironmentId;
 mod activity;
 mod chart;
 mod daily;
@@ -24,7 +22,8 @@ use crate::{
 };
 use ccr_app::environments::EnvironmentPolicy;
 use ccr_app::runtime::{
-    AdmissionError, Completion, Platform, RequestKey, ResponseGate, TaskEvent, TaskSubscription,
+    AdmissionError, Completion, EnvironmentId, Platform, RequestKey, ResponseGate, TaskEvent,
+    TaskSubscription,
 };
 use geometry::{CONTENT_MAX_WIDTH, Geometry, KPI_COLUMN_WIDTH, Tier};
 use gpui_kit::base::TestSupportExt;
@@ -85,8 +84,12 @@ struct CachedSshKpis {
 pub struct OverviewView {
     requests: InsightsRequests,
     fixture: bool,
+    /// 范围胶囊的选择：读取进行中是目标范围，其余时候就是当前内容的范围。
     days: u16,
+    /// 当前内容：最近一次成功读取的报告。更新中和更新失败时都继续显示它。
     report: Option<Arc<WorkbenchReport>>,
+    /// 当前内容和数据状态所属的执行环境；换环境时一起清空。
+    environment: EnvironmentId,
     report_revision: u64,
     read_model: Option<CachedReadModel>,
     usage_status: UsageStatusSlot,
@@ -98,6 +101,7 @@ pub struct OverviewView {
     remote: Option<Arc<crate::runtime::insights::remote::Overview>>,
     ssh_kpis: Option<CachedSshKpis>,
     remote_scope: Option<Platform>,
+    /// 有一次读取正在进行；只有 `gate` 认得的响应会结束它。
     loading: bool,
     error: Option<&'static str>,
     generation: u64,
@@ -108,7 +112,11 @@ pub struct OverviewView {
     scroll: ScrollHandle,
     exact_scroll: chart::ExactScrollHandle,
     exact_x_scroll: ScrollHandle,
+    /// 与 `exact_source` 逐行对应的焦点。
     exact_rows: Vec<(FocusHandle, Subscription)>,
+    /// 焦点已同步到的行；行按日期 id 识别，不按行号。
+    exact_source: Option<Arc<[daily::ExactRowModel]>>,
+    exact_toggle: FocusHandle,
     heat_scroll: ScrollHandle,
     chart_tooltip: hover_tooltip::HoverTooltipController,
     heat_tooltip: hover_tooltip::HoverTooltipController,
@@ -129,6 +137,7 @@ impl OverviewView {
             fixture: services.is_fixture(),
             days: 7,
             error: (!requests.configured()).then_some(MISSING),
+            environment: requests.environment(),
             requests,
             report: None,
             report_revision: 0,
@@ -152,6 +161,8 @@ impl OverviewView {
             exact_scroll: chart::ExactScrollHandle::new(),
             exact_x_scroll: ScrollHandle::new(),
             exact_rows: Vec::new(),
+            exact_source: None,
+            exact_toggle: cx.focus_handle(),
             heat_scroll: ScrollHandle::new(),
             chart_tooltip: hover_tooltip::HoverTooltipController::default(),
             heat_tooltip: hover_tooltip::HoverTooltipController::default(),
@@ -211,16 +222,20 @@ impl OverviewView {
         self.error = None;
         self.remote = None;
         self.ssh_kpis = None;
-        if matches!(
-            self.requests.environment(),
-            ccr_app::runtime::EnvironmentId::Ssh(_)
-        ) {
+        let environment = self.requests.environment();
+        if self.environment != environment {
+            // 另一环境的读数、数据状态和监听都不带过来；同一环境内重读则保留当前内容。
             self.clear_report();
-            // 本机数据状态不带进 SSH 环境。
             self.usage_status = UsageStatusSlot::default();
             self.session_archive = SessionArchiveSlot::default();
             self.import_task = None;
             self.index_task = None;
+            self.environment = environment;
+        }
+        if matches!(
+            self.requests.environment(),
+            ccr_app::runtime::EnvironmentId::Ssh(_)
+        ) {
             self.loading = true;
             let key = RequestKey {
                 environment: self.requests.environment(),
@@ -294,28 +309,7 @@ impl OverviewView {
                     while let Some(event) = subscription.next().await {
                         if let TaskEvent::Terminal(result) = event {
                             let _ = weak.update(cx, |this, cx| {
-                                if !this.gate.accepts(&key) {
-                                    return;
-                                }
-                                this.loading = false;
-                                match result.as_ref() {
-                                    Completion::Success(report) => {
-                                        this.show_report(report.clone());
-                                    }
-                                    Completion::Failed(error)
-                                    | Completion::CleanupFailed(error) => {
-                                        this.error = Some(error.message());
-                                    }
-                                    Completion::Cancelled => {
-                                        this.error = Some("Read cancelled / 已取消读取");
-                                    }
-                                    Completion::WorkerFailed => {
-                                        this.error = Some(
-                                            "Read worker stopped. Retry. / 读取线程已停止，请重试",
-                                        );
-                                    }
-                                }
-                                cx.notify();
+                                this.receive(&key, result.as_ref(), cx);
                             });
                             break;
                         }
@@ -323,14 +317,49 @@ impl OverviewView {
                 }));
             }
             Err(error) => {
-                self.loading = false;
-                self.error = Some(match error {
+                self.fail(match error {
                     AdmissionError::Full => "Read queue busy. Retry. / 读取队列繁忙，请重试",
                     AdmissionError::Stopped => "Application is shutting down / 应用正在退出",
                 });
             }
         }
         cx.notify();
+    }
+
+    /// 报告读取结束。只有最后一次请求的结果生效，迟到的旧响应直接丢弃。
+    fn receive(
+        &mut self,
+        key: &RequestKey,
+        result: &Completion<Arc<WorkbenchReport>, InsightsError>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.gate.accepts(key) {
+            return;
+        }
+        match result {
+            Completion::Success(report) => {
+                self.loading = false;
+                self.show_report(report.clone());
+            }
+            Completion::Failed(error) | Completion::CleanupFailed(error) => {
+                self.fail(error.message());
+            }
+            Completion::Cancelled => self.fail("Read cancelled / 已取消读取"),
+            Completion::WorkerFailed => {
+                self.fail("Read worker stopped. Retry. / 读取线程已停止，请重试");
+            }
+        }
+        self.gate.clear();
+        cx.notify();
+    }
+
+    /// 读取失败：保留上一次的内容，范围胶囊回到该内容的范围。
+    fn fail(&mut self, reason: &'static str) {
+        self.loading = false;
+        self.error = Some(reason);
+        if let Some(report) = &self.report {
+            self.days = report.window_days;
+        }
     }
 
     fn refresh_data_status(&mut self, cx: &mut Context<Self>) {
@@ -466,18 +495,24 @@ impl OverviewView {
         self.clear_hover_tooltips();
     }
 
-    /// 接受新报告。热力图放不下时默认露出最新一周：偏移由布局钳制到可滚范围，
-    /// 放得下时自然归零。
+    /// 接受新报告。各处滚动保持原位，超出新内容时由布局钳制到可滚范围；只有范围改变时
+    /// 精确数值表回到顶部。热力图第一次出现时露出最新一周，放得下时自然归零。
     fn show_report(&mut self, report: Arc<WorkbenchReport>) {
+        let previous = self.report.as_deref();
+        if previous.map(|old| old.window_days) != Some(report.window_days) {
+            self.exact_scroll.set_offset(Default::default());
+            self.exact_x_scroll.set_offset(Default::default());
+        }
+        if previous.is_none_or(|old| old.activity.is_none()) {
+            self.heat_scroll
+                .set_offset(point(px(-activity::HEAT_MAX_SCROLL), px(0.)));
+        }
+        self.days = report.window_days;
         self.report = Some(report);
         self.report_revision = self.report_revision.wrapping_add(1);
         self.read_model = None;
         self.error = None;
         self.clear_hover_tooltips();
-        self.exact_scroll.set_offset(Default::default());
-        self.exact_x_scroll.set_offset(Default::default());
-        self.heat_scroll
-            .set_offset(point(px(-activity::HEAT_MAX_SCROLL), px(0.)));
     }
 
     fn set_days(&mut self, days: u16, cx: &mut Context<Self>) {
@@ -485,7 +520,6 @@ impl OverviewView {
             return;
         }
         self.days = days;
-        self.clear_report();
         self.refresh(cx);
     }
 
@@ -594,14 +628,10 @@ impl Render for OverviewView {
         let model_ref = model.as_deref();
         let usage_status = self.ensure_usage_status(language);
         let session_archive = self.ensure_session_archive(language);
-        let exact_count = if self.show_exact {
-            model_ref.map_or(0, |model| model.chart.exact_rows.len())
-        } else {
-            0
-        };
-        if self.exact_rows.len() != exact_count {
-            self.sync_exact_focus(exact_count, window, cx);
-        }
+        let exact_source = model_ref
+            .filter(|_| self.show_exact)
+            .map(|model| Arc::clone(&model.chart.exact_rows));
+        self.sync_exact_focus(exact_source, window, cx);
         let geometry = Geometry::new(window.viewport_size());
         let mut root = div()
             .id("overview-root")

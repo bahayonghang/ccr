@@ -1415,7 +1415,7 @@ fn distribution_and_leader_tabs_switch_in_place(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut TestAppContext) {
+async fn overview_ranges_keep_the_shown_totals_and_preserve_exact_metrics(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
@@ -1749,7 +1749,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
         }
         window.click("overview-window-30", cx);
         assert_eq!(window.find("overview-window-30").checked(), Some(true));
-        assert!(window.try_find("overview-total-tokens").is_none());
+        assert!(window.try_find("overview-total-tokens").is_some());
         let old = RequestKey {
             environment: EnvironmentId::Local("overview".into()),
             platform: Platform::Claude,
@@ -1767,12 +1767,12 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
     .await;
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("overview-total-tokens").is_none());
+        assert!(window.try_find("overview-total-tokens").is_some());
         assert!(
             window
                 .find("overview-status")
                 .label()
-                .is_some_and(|s| !s.is_empty())
+                .is_some_and(|s| s.starts_with("Update failed: "))
         );
         window.remove_window();
     })
@@ -1867,7 +1867,7 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
 
         assert_eq!(
             window.find("overview-status").label(),
-            Some("本机用量 · 截至 2026-11-06 的 7 日")
+            Some("已更新 · 本机用量 · 截至 2026-11-06 的 7 日")
         );
         assert_eq!(
             window.find("overview-last-sync").label(),
@@ -2014,13 +2014,13 @@ fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppC
             Some("2026-11-06 · 9 requests")
         );
 
-        // 触发刷新期间保留上次报告而不重建模型，状态栏显示预计算的 loading 文案。
+        // 触发刷新期间保留上次报告而不重建模型，状态行显示预计算的更新中文案。
         window.click("overview-refresh", cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).model_build_count(), 1);
         assert_eq!(
             window.find("overview-status").label(),
-            Some("Reading local usage… · Last report: Local usage · 7 days ending 2026-11-06")
+            Some("Updating… · Showing: Local usage · 7 days ending 2026-11-06")
         );
 
         // 刷新得到新 7D 报告：重建并彻底替换旧读数。
@@ -2042,7 +2042,7 @@ fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppC
         assert_eq!(view.read(cx).model_build_count(), 2);
         assert_eq!(
             window.find("overview-status").label(),
-            Some("Local usage · 7 days ending 2026-11-06")
+            Some("Updated · Local usage · 7 days ending 2026-11-06")
         );
         assert_eq!(
             window.find("overview-total-requests").value(),
@@ -2057,12 +2057,15 @@ fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppC
             Some("2026-11-06 · 42 requests")
         );
 
-        // 切换到 30D：立即清空旧报告与缓存模型，不显示旧读数。
+        // 切换到 30D：读取期间继续显示 7D 的内容，也不重建模型。
         window.click("overview-window-30", cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).days, 30);
-        assert!(window.try_find("overview-total-requests").is_none());
-        assert!(window.try_find("overview-heatmap").is_none());
+        assert_eq!(
+            window.find("overview-total-requests").value(),
+            Some("Requests: 456")
+        );
+        assert!(window.try_find("overview-heatmap").is_some());
         assert_eq!(view.read(cx).model_build_count(), 2);
 
         let report_30 = WorkbenchReport {
@@ -2082,18 +2085,21 @@ fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppC
         assert_eq!(view.read(cx).model_build_count(), 3);
         assert_eq!(
             window.find("overview-status").label(),
-            Some("Local usage · 30 days ending 2026-11-06")
+            Some("Updated · Local usage · 30 days ending 2026-11-06")
         );
         assert_eq!(
             window.find("overview-total-requests").value(),
             Some("Requests: 2,345")
         );
 
-        // 切换到 90D：再次清空旧缓存并随新报告重建。
+        // 切换到 90D：同样保留 30D 的内容，再随新报告重建。
         window.click("overview-window-90", cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).days, 90);
-        assert!(window.try_find("overview-total-requests").is_none());
+        assert_eq!(
+            window.find("overview-total-requests").value(),
+            Some("Requests: 2,345")
+        );
         assert_eq!(view.read(cx).model_build_count(), 3);
 
         let report_90 = WorkbenchReport {
@@ -2113,7 +2119,7 @@ fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppC
         assert_eq!(view.read(cx).model_build_count(), 4);
         assert_eq!(
             window.find("overview-status").label(),
-            Some("Local usage · 90 days ending 2026-11-06")
+            Some("Updated · Local usage · 90 days ending 2026-11-06")
         );
         assert_eq!(
             window.find("overview-total-requests").value(),
@@ -3150,5 +3156,7 @@ fn virtualized_exact_table_mounts_only_visible_rows_for_90d(cx: &mut TestAppCont
     stage.owner.shutdown();
 }
 
+mod focus_ring;
+mod reload;
 mod session_archive;
 mod usage_status;

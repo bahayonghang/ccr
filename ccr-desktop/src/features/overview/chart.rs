@@ -19,11 +19,10 @@ use gpui_kit::component::{ActiveTheme, Selectable, button::Button};
 use gpui_kit::{
     AnyElement, App, Context, FocusHandle, Global, InteractiveElement, IntoElement, KeyBinding,
     ParentElement, Pixels, Point, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
-    UniformListScrollHandle, Window, actions, div, prelude::FluentBuilder, px, transparent_black,
-    uniform_list,
+    Subscription, UniformListScrollHandle, Window, actions, div, prelude::FluentBuilder, px,
+    transparent_black, uniform_list,
 };
-use std::ops::Range;
-use std::sync::Arc;
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 actions!(overview_exact_table, [ExactNextRow, ExactPrevRow]);
 
@@ -113,24 +112,63 @@ impl OverviewView {
     }
 
     /// One focus handle per displayed exact-value row (days and folded quiet runs).
+    /// 内容更新后，同一日期的行沿用原来的焦点；聚焦的行不再存在时交给展开按钮。
     pub(super) fn sync_exact_focus(
         &mut self,
-        count: usize,
+        source: Option<Arc<[ExactRowModel]>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.exact_rows.truncate(count);
-        while self.exact_rows.len() < count {
-            let index = self.exact_rows.len();
-            let focus = cx.focus_handle().tab_stop(true);
-            let subscription = cx.on_focus(&focus, window, move |this, _, cx| {
-                // 先在虚拟列表内 reveal 当前行，再把表格视口 reveal 到外层页面滚动区中。
-                this.exact_scroll.scroll_to_item(index);
-                this.reveal_exact_table_in_page();
-                cx.notify();
-            });
-            self.exact_rows.push((focus, subscription));
+        let unchanged = match (&self.exact_source, &source) {
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
         }
+        let updated = self.exact_source.is_some() && source.is_some();
+        let mut old: HashMap<SharedString, (FocusHandle, Subscription)> = self
+            .exact_source
+            .take()
+            .iter()
+            .flat_map(|rows| rows.iter().map(|row| row.id().clone()))
+            .zip(self.exact_rows.drain(..))
+            .collect();
+        for row in source.iter().flat_map(|rows| rows.iter()) {
+            let kept = old.remove(row.id());
+            self.exact_rows
+                .push(kept.unwrap_or_else(|| Self::exact_row_focus(row.id().clone(), window, cx)));
+        }
+        self.exact_source = source;
+        if updated && let Some((gone, _)) = old.into_values().find(|row| row.0.is_focused(window)) {
+            let toggle = self.exact_toggle.clone();
+            // 绘制期间不改焦点；其间用户已经移走焦点时不抢回来。
+            window.defer(cx, move |window, cx| {
+                if gone.is_focused(window) {
+                    window.focus(&toggle, cx);
+                }
+            });
+        }
+    }
+
+    fn exact_row_focus(
+        id: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (FocusHandle, Subscription) {
+        let focus = cx.focus_handle().tab_stop(true);
+        let subscription = cx.on_focus(&focus, window, move |this, _, cx| {
+            let rows = this.exact_source.iter().flat_map(|rows| rows.iter());
+            let Some(index) = rows.map(ExactRowModel::id).position(|row| *row == id) else {
+                return;
+            };
+            // 先在虚拟列表内 reveal 当前行，再把表格视口 reveal 到外层页面滚动区中。
+            this.exact_scroll.scroll_to_item(index);
+            this.reveal_exact_table_in_page();
+            cx.notify();
+        });
+        (focus, subscription)
     }
 
     /// The chart panel. Any extra panel height goes to the plot.
@@ -201,8 +239,9 @@ impl OverviewView {
                             .items_center()
                             .gap(px(theme::SECTION_GAP))
                             .child(legend(chart, cx))
-                            .child(semantics::button(
+                            .child(semantics::keyboard_ring(semantics::button(
                                 Button::new("overview-exact-toggle")
+                                    .track_focus(&self.exact_toggle)
                                     .label(text(cx, "Exact values", "精确数值"))
                                     .selected(self.show_exact)
                                     .toggled(self.show_exact)
@@ -215,7 +254,7 @@ impl OverviewView {
                                 false,
                                 false,
                                 cx,
-                            )),
+                            ))),
                     ),
             );
         if let Some(empty) = chart.empty_message {

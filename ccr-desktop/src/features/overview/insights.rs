@@ -7,7 +7,10 @@ use super::{
 };
 use crate::{
     locales::text,
-    shell::{badge, page_header, semantics},
+    shell::{
+        badge, page_header,
+        semantics::{self, KeyboardRing},
+    },
     theme,
 };
 use gpui_kit::base::TestSupportExt;
@@ -188,8 +191,8 @@ fn scope_tab(
     selected: bool,
     select: impl Fn(&mut OverviewView) + 'static,
     cx: &mut Context<OverviewView>,
-) -> Button {
-    semantics::tab(
+) -> KeyboardRing {
+    semantics::keyboard_ring(semantics::tab(
         semantics::button(
             Button::new(id)
                 .label(label)
@@ -205,7 +208,7 @@ fn scope_tab(
         selected,
         false,
         cx,
-    )
+    ))
 }
 
 fn panel_header(title: &'static str, scope: Option<&'static str>, tabs: Div, cx: &App) -> Div {

@@ -1,7 +1,7 @@
 //! Shared lens header: a content-width segmented capsule, never a full-width bar.
 //!
 //! 三种挂载方式，都只有一个 h1：
-//! - 嵌入式（运行概览 / 全局监控、MCP 管理 / 配置转换）：外壳拥有 [`LensBar`] 视图，
+//! - 嵌入式（运行概览的汇总 / 监控、MCP 管理 / 配置转换）：外壳拥有 [`LensBar`] 视图，
 //!   页面把它放进自己的标题行，标题与胶囊同一行；选中状态在渲染时从外壳读取，
 //!   点击回到外壳 `go`。
 //! - 平台目的地：不渲染胶囊，页头按任务分组渲染文字 tab（工作台 │ 配置方案·账户·设置 │ …），
@@ -475,8 +475,8 @@ fn lens_tab(
     label: &'static str,
     cx: &mut Context<LensBar>,
     open: impl Fn(&mut LensBar, &mut Window, &mut Context<LensBar>) + 'static,
-) -> Button {
-    semantics::tab(
+) -> semantics::KeyboardRing {
+    semantics::keyboard_ring(semantics::tab(
         semantics::button(
             Button::new(id)
                 .label(label)
@@ -489,7 +489,7 @@ fn lens_tab(
         selected,
         false,
         cx,
-    )
+    ))
 }
 
 #[cfg(test)]

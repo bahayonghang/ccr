@@ -281,7 +281,10 @@ Windows 用 Segoe UI Variable / Segoe UI，中文由 Microsoft YaHei UI 等系�
 
 运行概览的内容：
 
-1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（Overview / Monitoring）在左，整页作用的 7D/30D/90D 范围胶囊与“重新读取 / Reload”在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写用量数据状态，例如 `Last successful sync (any source) MM-DD HH:mm / 上次成功同步（任意来源）MM-DD HH:mm`（报告时区）。重新读取只重读本机数据，不启动导入；它是 refresh-cw 图标加文字的 ghost 按钮。
+1. **页头一行**：唯一 h1“运行概览” + 外壳 lens 胶囊（“汇总 / 监控”，英文 Summary / Monitoring；标题和侧栏仍写“运行概览 / Overview”）在左，整页作用的 7D/30D/90D 范围胶囊与“重新读取 / Reload”在右；其下一行状态（来源 · 查询窗口 · 截止日期与时区，演示数据另标），并写用量数据状态，例如 `Last successful sync (any source) MM-DD HH:mm / 上次成功同步（任意来源）MM-DD HH:mm`（报告时区）。重新读取只重读本机数据，不启动导入；它是 refresh-cw 图标加文字的 ghost 按钮。
+   - **更新**：切换范围、重新读取和后台重读（导入或会话索引完成）都保留当前内容，只有第一次读取用加载占位。更新中范围胶囊显示目标范围，状态行把“本机用量 / Local usage”换成“正在更新 / Updating”，范围仍写当前内容的“截至某日的 N 日”；两者几乎等宽，开始更新时面板不跳动。失败时继续显示上一次成功的内容，状态行写“更新失败：原因 · 当前显示：…”，范围胶囊回到该内容的范围。只认最后一次选择，迟到的旧响应丢弃。切换执行环境一定清空，不留另一环境的读数和数据状态。
+   - **滚动**：更新中和失败时各处滚动不动。成功后页面和热力图保持原位，超出新内容时停在有效范围内；精确数值表只在范围改变时回到顶部。热力图第一次出现时露出最新一周。
+   - **播报**：状态行是 `Role::Status` 加 polite live region，正在更新、更新完成和更新失败都在这里播报。无障碍名称写全：“正在更新… · 当前显示：… / Updating… · Showing: …”和“已更新 · … / Updated · …”。
    - **依据**：状态只读 llmusage 的 `run_log` 与 `worker_lock`，不清锁、不改记录。llmusage 会记录成功、失败、中止和运行中的同步。只看导入用量的命令，按记录顺序取最新一条。运行中的记录只有在锁未过期、且取锁不晚于记录开始时才写“正在同步”，否则写“上次同步未正常结束”；失败与中止写“上次同步失败”“上次同步已中止”。这三种异常同时保留上次成功时间，并写“较新的用量可能不完整”。失败的同步仍可能导入部分数据，所以不推断哪些日期“未导入”。
    - **过期**：最后一次成功同步的本地日期早于报告截止日，或没有成功记录（写“未记录成功同步”）。有成功时间时附“较新的用量可能不完整”。旧版 llmusage 缺少所需的表或字段时只写上次成功时间；记录读不出时写“无法读取同步记录”，不判定过期。
    - **入口**：只有过期或异常时，文字旁才有 warning 圆点和“同步用量 / Sync usage”。它打开用量页现有的确认面板，确认前不启动导入。“正在同步”优先于过期，不提供重复入口。用量库不存在时由状态行写明原因，并只提供“安装或更新 llmusage”；其他情况不显示安装入口。SSH 环境不显示本机状态和这两个入口。导入结束后状态与读数自动重读。文案来自 `features/data_status.rs`，各处共用。
@@ -593,15 +596,16 @@ Context tabs (lenses) render as a content-width segmented capsule, without a
 full-width bar, bottom border or fixed 48px height. There is exactly one h1
 per page, mounted in one of two ways:
 
-- **Embedded (Dashboard: Overview and Monitoring; MCP Manager: MCP Manager
+- **Embedded (Dashboard: Summary and Monitoring; MCP Manager: MCP Manager
   and Configuration converter).** The shell owns the lens
   state and a small `page_header::LensBar` view; it hands that view to the
   page once, and the page renders it inside its own heading row, so the title
   and the capsule share one line. The bar reads the shell's current
   destination/lens at render time and calls the shell's `go` on click, so
-  keyboard order, `toggled` state, focus ring and test ids (`tool-overview`,
+  keyboard order, `toggled` state and test ids (`tool-overview`,
   `tool-monitoring`, `tool-mcp`, `tool-converter`) are unchanged. The shell
-  renders no row above the page.
+  renders no row above the page. Like every lens option, these draw the focus
+  ring only for keyboard focus (`semantics::keyboard_ring`).
   Switching lens moves the capsule to another page, and Kit keeps button focus
   per element path, so the bar owns a stable focus anchor: after a keyboard
   activation it returns focus to the activated option on the next frame, only
@@ -720,15 +724,16 @@ Codex 把 OAuth、添加 API 账户／导入、手动配额和回调诊断放到
 
 Claude 扩展的同名条目不合并：各来源下照常列出，在条目下方用辅助色小字写「同名“x”也见于：来源 · 位置」。比对只在同一命名空间内进行：子代理按 frontmatter `name`，技能（目录名）与旧命令（文件名）互比，插件按 `name@marketplace` 的 `@` 前名称。优先级只写研究票已列出的文档规则（技能优先于同名旧命令；同名子代理只加载其一但哪一个未写明），其余写「客户端生效未验证」。插件自带的子代理/技能/命令需要跟随安装路径，列为未接入。旧版 CCR 条目卡片默认提供「脱敏导出」（凭据形态的值与 `plugins[].config` 全部掩码），「导出完整副本（含凭据）」先确认；确认与临时输出紧跟该卡片，确认期间卡片动作禁用。临时输出只在本页显示，落盘只走「将当前输出保存到新文件…」，只写新文件；关闭或离页清空输出并作废在途读取与保存对话框。旧数组本身不写入。
 
-- **按钮**：normal 用 primary/secondary 或透明次按钮；hover 提升一个中性色阶；focus 显示 2px 环；pointer pressed 可瞬时 scale(0.96) 并在 100ms 内复原，hitbox 不变；keyboard activation 仅即时状态反馈，无动画。disabled 不触发，loading 保持宽度且有文字状态，error 配相邻说明。
+- **按钮**：normal 用 primary/secondary 或透明次按钮；hover 提升一个中性色阶；键盘焦点显示 2px 环（见「焦点环」）；pointer pressed 可瞬时 scale(0.96) 并在 100ms 内复原，hitbox 不变；keyboard activation 仅即时状态反馈，无动画。disabled 不触发，loading 保持宽度且有文字状态，error 配相邻说明。
+- **焦点环**：只在最后一次输入来自键盘时显示，Tab、方向键和 F6 移动焦点时都会显示。首次打开页面、鼠标点击和窗口重新激活时不显示；焦点本身和 Tab 顺序不变，窗口重新激活后按下任意键即重新显示。普通元素用 `focus_visible`；Kit 的 Button 只要获得焦点就画环，所以在装饰的最外层套 `semantics::keyboard_ring`，目前用于运行概览的全部 Kit 按钮，以及外壳的胶囊和平台文字 tab，其他页面的 Kit 按钮仍随焦点显示。窗口重新激活由外壳统一处理（`semantics::hide_keyboard_ring`），对两种写法都有效。唯一例外是运行概览精确数值表的行，见「精确值行焦点」。
 - **输入**：14px 文本、8px 角、border-control；focus/invalid 分别使用 focus/danger 与文字。支持组合输入、选区、复制粘贴、撤销与系统编辑键。密码遮蔽默认开启，明文不得进入截图或日志。
 - **导航**：主侧栏与设置侧栏统一采用 Fluent 6px 圆角中性选区底（`nav-selection`，不叠加整行主色调填充）+ 左侧紧贴内缘的 `3px` 宽强调色圆角竖条（`1.5px` 圆角、上下各缩进 `8px`、无阴影、不挤压 `10px` 图标左边距）；未选中 `400`、选中 `600`（禁用 `500` 字重），键盘焦点保留独立 2px ring。平台图标默认中性，hover 或选中时显示平台身份色；非平台图标选中时为主色。分组标题去掉右侧 hairline，以留白分组（行间距 4px、组前 24px、标题到首行 4px），使用 12px regular（`400`）`sidebar-muted` 墨水（对 `window-bg` 与系统材质样本 ≥4.5:1）并与导航图标列左对齐；Settings 固定在底部，上方保留分隔 hairline；12px `sidebar-muted` 版本号位于品牌名称旁，可访问名称为「CCR 版本号」。侧栏中间区域放不下时可滚动：默认界面字号下 1280×800 完整显示全部目的地，960×640 或更大字号下滚动，设置始终可见；键盘焦点移到被滚动隐藏的目的地时自动滚入视野，鼠标点击不触发滚动。Tab 与方向键行为按原生语义区分，不与文本编辑键冲突；支持 F6 在侧栏/主区/状态区切换。
 - **表格/列表**：列角色固定，数字使用 tabular figures 右对齐。行 hover 与 selection 用中性色阶，频繁点击行不缩放，避免文字抖动，这是高频数据操作的明确运动例外。过长名称可 tooltip 补全，关键数值/操作名必须完整或按语义缩短，不能靠省略号掩盖。
 - **任务反馈**：queued/running/cancel_requested/terminal 状态可见。页内进度文本与可恢复错误优先，toast 不作为唯一结果渠道。取消请求不得立即写“已取消”。
 - **确认**：只用于不可逆/敏感操作的业务确认，列明对象和后果；普通导航与展开不用弹窗。确认区域挂载后将初始焦点转入真实决策按钮，即使此前焦点在侧栏；取消或离页后的延迟回调不得重新抢焦点。Tab/Shift+Tab 留在决定子树，Esc 返回安全状态，焦点回到触发者。测试须覆盖从外部焦点真实打开的路径，不能手动把焦点塞进确认框后声称初始转移通过。
 - **图表**：有明确问题才显示；趋势用线、比较用条形。高度 160 至 240px（Overview 逐日图含刻度与日期行，高度见「运行概览的三档布局」），图例与 exact-value table 可达；低对比色必须有表格/文字通道。数据更新不播放入场动画。Overview 逐日图、平台对比的趋势图与请求分布柱图均采用单 `Canvas` 批量绘制以消除长窗口下数百布局/监听器开销；逐日图的规则见「运行概览的模块规则」。系列色是平台身份色相、饱和度 ×0.72（`theme::chart_series`），图例使用同一函数，对阅读面图形对比度 ≥3:1；悬停按坐标 O(1) 命中分别展示单系列段与整日 tooltip，滚轮滚动时自动收起。
-- **精确值行焦点**：Overview 精确值表默认收起；展开后最新在上，每段连续全零日（含单日）折叠为一行“MM-DD – MM-DD · no records (N days)”/“MM-DD – MM-DD · N 日无记录”，折叠行与日期行同样可聚焦。表格体采用 `uniform_list` 虚拟化（仅挂载 `240px` 视口内的可见行，行高随当前界面字号等比缩放并固定步幅），通过 `OverviewExactRow` 上下文键位（`Tab` / `Shift+Tab`）实现全表跨虚拟视口连续焦点遍历并在首尾行平滑交回 `Root` 默认焦点链。真实行焦点始终显示预留的 2px ring 边框，跟随逻辑 focus，不由最后一次输入模态隐藏。Tab/Shift+Tab 同时 reveal 表格与外层页面中的当前行；UIA focused 或 headless bounds 通过不能替代原生可见边框验收。
-- **状态**：empty 说明原因并给已有下一步；loading 保留布局；error 显示可重试原因；unsupported 与未接入明确区分。演示 fixture 必须带“演示数据”标识，生产无伪造数字。
+- **精确值行焦点**：Overview 精确值表默认收起；展开后最新在上，每段连续全零日（含单日）折叠为一行“MM-DD – MM-DD · no records (N days)”/“MM-DD – MM-DD · N 日无记录”，折叠行与日期行同样可聚焦。表格体采用 `uniform_list` 虚拟化（仅挂载 `240px` 视口内的可见行，行高随当前界面字号等比缩放并固定步幅），通过 `OverviewExactRow` 上下文键位（`Tab` / `Shift+Tab`）实现全表跨虚拟视口连续焦点遍历并在首尾行平滑交回 `Root` 默认焦点链。真实行焦点始终显示预留的 2px ring 边框，跟随逻辑 focus，不由最后一次输入模态隐藏。内容更新后焦点跟随同一日期的行，不停在原行号；该行不再存在时（包括并入折叠行）焦点移到“精确数值”展开按钮。Tab/Shift+Tab 同时 reveal 表格与外层页面中的当前行；UIA focused 或 headless bounds 通过不能替代原生可见边框验收。
+- **状态**：empty 说明原因并给已有下一步；loading 保留布局，运行概览已有内容时保留内容；error 显示可重试原因；unsupported 与未接入明确区分。演示 fixture 必须带“演示数据”标识，生产无伪造数字。
 - **状态标签（`badge::tag`）**：不可交互的 4px 角矩形，22px 高，12/500，1px edge，单行不换行；颜色只来自 `theme::tone_colors` 的五种语调，不用 Kit 的 Tag/Badge。文字本身传达状态，颜色不单独表意。只在异常或需要强调的状态上出现，不给每个列表项都套标签。
 - **筛选 chip（`badge::filter_chip`）**：可交互的 28px pill，12/500（选中与未选中同一字重，切换不跳动），toggled 语义表达选中，并沿用 `semantics::button` 的 disabled 与 tab stop。未选：透明底加 hairline 边、辅助文字，hover / pressed 步进至主色调 tonal 填充；选中：与分段胶囊共用主色调实色 tonal 填充（light 13% / dark 16%）、primary 墨水、无投影、无边框；禁用：透明底、muted 文字、hairline 边，选中样式不得覆盖禁用色。不可选的来源由页面再加虚线边。点击后立即切换，无动画。
 - **身份圆点（`badge::dot` / `hollow_dot` / `identity`）**：8px 实心圆，圆点旁必须有名称或状态文字。`hollow_dot` 是 1px 描边空心圆，表示 missing / not-read。`identity` 是身份圆点加平台名，身份色范围见 Colors。
@@ -787,6 +792,8 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 ## Known Gaps and Native QA
 
 2026-12-23，运行概览三档布局（[工单 #416](https://github.com/bahayonghang/ccr/issues/416) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试在 960×640、1280×800、2048×1080、2560×1440 四种窗口读取真实窗口的面板边界，确认：三档排列与列宽；0、1、6、9 个来源且字号 14/20px 时，图表与平台对比下边误差不超过 1px；2048×1080 扣除标题栏和 28px 状态区后不滚动；跨档拖动后滚动、焦点和展开状态不变。无头环境没有真实字体，每字固定 0.6em；396px 面板的列宽按 Segoe UI 的实际字宽核对。**未验证**：原生窗口截图与真实字体下的换行。
+
+2026-12-23，切换范围不清空页面，焦点环与胶囊命名（[工单 #419](https://github.com/bahayonghang/ccr/issues/419) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试覆盖：更新中、失败和成功后的内容、范围胶囊与四处滚动位置；连续切换与迟到响应；本机与 SSH 双向切换；精确数值行的焦点去向；真实外壳中首次打开、Tab、方向键、F6、鼠标点击和窗口重新激活时已绘制的焦点环。**未验证**：原生窗口截图；系统读屏器对 live region 的实际播报；Alt+Tab 切回窗口的真实输入顺序。
 
 2026-12-23，逐日请求图与平台色（[工单 #412](https://github.com/bahayonghang/ccr/issues/412) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。无头测试从真实窗口的已绘制色块确认：7D/30D/90D 下柱宽不超过 48px，柱子、刻度与日期互不重叠；同日相差近千倍的两个来源都可见，且柱子不超过刻度上限；改变图表和平台行尺寸后，柱子、刻度、悬停和趋势一致。色差与对比度由 `src/theme/platform_palette_tests.rs` 检查。**未验证**：原生窗口截图。
 

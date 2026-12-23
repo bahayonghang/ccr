@@ -288,10 +288,26 @@ async fn a_finished_import_updates_the_status_and_readings_in_place(cx: &mut Tes
     })
     .unwrap_or_else(|e| panic!("syncing: {e}"));
 
-    // 导入结束后不用再点任何按钮，状态和读数一起更新。
+    // 导入结束后不用再点任何按钮，状态和读数一起更新；重读期间不清空页面，也不滚动。
+    let offset = cx
+        .update_window(handle, |_, window, cx| {
+            view.update(cx, |this, cx| {
+                this.scroll.set_offset(point(px(0.), px(-24.)));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            view.read(cx).scroll.offset()
+        })
+        .unwrap_or_else(|e| panic!("scroll: {e}"));
+    assert_eq!(offset, point(px(0.), px(-24.)));
     import_now(&conn);
     requests.cancel_import();
-    cx.wait_for(handle, Duration::from_secs(10), |window, _| {
+    cx.wait_for(handle, Duration::from_secs(10), |window, cx| {
+        assert!(
+            requests_total(window).is_some(),
+            "background read cleared the page"
+        );
+        assert_eq!(view.read(cx).scroll.offset(), offset);
         requests_total(window).is_some_and(|total| Some(total) != before)
             && label(window, "overview-last-sync")
                 .is_some_and(|line| line.starts_with("Last successful sync"))
