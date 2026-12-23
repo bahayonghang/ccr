@@ -215,7 +215,7 @@ fn the_header_line_dates_the_archive_and_warns_only_when_out_of_date() {
     ] {
         for (language, line) in [(Language::English, english), (Language::Chinese, chinese)] {
             assert_eq!(
-                SessionArchiveCopy::new(status, clock, 7, language, " UTC"),
+                SessionArchiveCopy::new(status, clock, clock.window(7), language, " UTC"),
                 SessionArchiveCopy {
                     line: line.into(),
                     warning
@@ -225,8 +225,8 @@ fn the_header_line_dates_the_archive_and_warns_only_when_out_of_date() {
     }
     // 同一归档在更长的范围内不算过期。
     let old = at("2026-10-30T23:59:00Z");
-    assert!(SessionArchiveCopy::new(old, clock, 7, Language::English, "").warning);
-    assert!(!SessionArchiveCopy::new(old, clock, 30, Language::English, "").warning);
+    assert!(SessionArchiveCopy::new(old, clock, clock.window(7), Language::English, "").warning);
+    assert!(!SessionArchiveCopy::new(old, clock, clock.window(30), Language::English, "").warning);
 }
 
 #[gpui_kit::test]
@@ -244,6 +244,7 @@ fn header_follows_the_shown_range_and_disappears_for_ssh(cx: &mut TestAppContext
         });
         for (days, stale) in [(7, true), (30, false), (7, true)] {
             let report = WorkbenchReport {
+                as_of: Local::now().format("%Y-%m-%d").to_string(),
                 window_days: days,
                 ..report_fixture(None)
             };
@@ -262,6 +263,59 @@ fn header_follows_the_shown_range_and_disappears_for_ssh(cx: &mut TestAppContext
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("header range: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn past_midnight_the_header_still_judges_by_the_shown_report(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 800.);
+    let days_ago = |days| Local::now() - chrono::Duration::days(days);
+    let day = |days| days_ago(days).format("%Y-%m-%d").to_string();
+    // 当前内容是昨天读的 7 天报告（起始日在 7 天前），日期随后翻到今天。
+    let yesterday = |session_scope, session_count| WorkbenchReport {
+        as_of: day(1),
+        ..scoped(session_scope, session_count)
+    };
+    cx.update_window(handle, |_, window, cx| {
+        for (indexed, scope, count, stale) in [
+            // 完整索引停在起始日：指标是“完整索引截至”，页头也不能说未更新。
+            (
+                7,
+                SessionScope::Through(days_ago(7).date_naive()),
+                Some(3),
+                false,
+            ),
+            (
+                8,
+                SessionScope::Stale(Some(days_ago(8).date_naive())),
+                None,
+                true,
+            ),
+        ] {
+            view.update(cx, |this, cx| {
+                this.show_session_archive(
+                    SessionArchiveStatus::Known(ArchiveIndex::CompletedAt(
+                        days_ago(indexed).with_timezone(&Utc),
+                    )),
+                    cx,
+                );
+            });
+            show(&view, yesterday(scope, count), window, cx);
+            assert_eq!(
+                window.try_find("overview-open-sessions").is_some(),
+                stale,
+                "{indexed}"
+            );
+            assert_eq!(
+                window.try_find("overview-session-archive-stale").is_some(),
+                stale,
+                "{indexed}"
+            );
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("past midnight: {e}"));
     stage.owner.shutdown();
 }
 

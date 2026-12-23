@@ -10,7 +10,7 @@ use ccr_app::{
     usage::report_clock::ReportClock,
 };
 use ccr_usage::SyncRunState;
-use chrono::{DateTime, Datelike, Utc};
+use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use gpui_kit::SharedString;
 
 /// 一个页面刚重新读取了用量；侧栏提示随之重读数据状态。
@@ -143,7 +143,7 @@ fn reading_line(reading: &UsageSyncReading, language: Language, zone: &str) -> S
         .join(" · ")
 }
 
-/// 一种语言下可直接渲染的会话归档状态，按所选的 `days` 天报告范围判断。
+/// 一种语言下可直接渲染的会话归档状态，按报告范围的首尾日期判断。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct SessionArchiveCopy {
     pub(super) line: SharedString,
@@ -155,7 +155,7 @@ impl SessionArchiveCopy {
     pub(super) fn new(
         status: SessionArchiveStatus,
         clock: ReportClock,
-        days: u16,
+        (since, until): (NaiveDate, NaiveDate),
         language: Language,
         zone: &str,
     ) -> Self {
@@ -171,7 +171,6 @@ impl SessionArchiveCopy {
                 };
             }
         };
-        let (since, until) = clock.window(i64::from(days));
         let warning = matches!(
             index.coverage(clock, since, until),
             ArchiveCoverage::Stale(_)
@@ -199,7 +198,7 @@ impl SessionArchiveCopy {
                         "会话归档上次完整索引 ",
                     )
                 },
-                archive_minute(at, clock)
+                archive_minute(at, clock, until)
             ),
         };
         Self {
@@ -210,9 +209,9 @@ impl SessionArchiveCopy {
 }
 
 // 归档可能很旧：跨年时写出年份，避免把去年的日期看成今年的。
-fn archive_minute(at: DateTime<Utc>, clock: ReportClock) -> String {
+fn archive_minute(at: DateTime<Utc>, clock: ReportClock, until: NaiveDate) -> String {
     let local = clock.local_time(at);
-    let format = if local.year() == clock.date().year() {
+    let format = if local.year() == until.year() {
         "%m-%d %H:%M"
     } else {
         "%Y-%m-%d %H:%M"

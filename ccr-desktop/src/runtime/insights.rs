@@ -205,6 +205,15 @@ pub struct WorkbenchReport {
     pub activity: Option<HomeInsightsSnapshot>,
 }
 
+impl WorkbenchReport {
+    /// First and last report date, the range every reading of this report covers.
+    pub fn dates(&self) -> Option<(NaiveDate, NaiveDate)> {
+        let until = NaiveDate::parse_from_str(&self.as_of, "%Y-%m-%d").ok()?;
+        let span = chrono::Duration::days(i64::from(self.window_days.saturating_sub(1)));
+        Some((until.checked_sub_signed(span)?, until))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkbenchPlatform {
     pub id: String,

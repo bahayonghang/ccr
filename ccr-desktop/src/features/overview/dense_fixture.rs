@@ -752,7 +752,8 @@ mod tests {
             );
             let usage = UsageStatusCopy::new(&usage, Language::Chinese, "");
             let clock = self.requests.report_clock();
-            let archive = SessionArchiveCopy::new(archive, clock, days, Language::Chinese, "");
+            let dates = clock.window(i64::from(days));
+            let archive = SessionArchiveCopy::new(archive, clock, dates, Language::Chinese, "");
             [
                 (
                     usage.line.expect("usage status line").to_string(),

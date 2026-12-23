@@ -27,6 +27,7 @@ use ccr_app::runtime::{
     AdmissionError, Completion, EnvironmentId, Platform, RequestKey, ResponseGate, TaskEvent,
     TaskSubscription,
 };
+use chrono::NaiveDate;
 use geometry::{CONTENT_MAX_WIDTH, Geometry, KPI_COLUMN_WIDTH, Tier};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::ActiveTheme;
@@ -92,7 +93,7 @@ impl EntryFocus {
 #[derive(Default)]
 struct SessionArchiveSlot {
     status: Option<SessionArchiveStatus>,
-    copy: Option<(Language, u16, SessionArchiveCopy)>,
+    copy: Option<(Language, (NaiveDate, NaiveDate), SessionArchiveCopy)>,
     task: Option<Task<()>>,
 }
 
@@ -399,8 +400,6 @@ impl OverviewView {
 
     fn refresh_data_status(&mut self, cx: &mut Context<Self>) {
         self.refresh_usage_status(cx);
-        // 归档状态按当天日期判断，重读后即使内容相同也重新判断。
-        self.session_archive.copy = None;
         if let Ok(read) = self.requests.load_session_archive_status(self.status_key()) {
             self.session_archive.task =
                 Some(self.read_status(read, Self::show_session_archive, cx));
@@ -607,19 +606,21 @@ impl OverviewView {
 
     fn ensure_session_archive(&mut self, language: Language) -> Option<SessionArchiveCopy> {
         let status = self.session_archive.status?;
-        // 过期按当前内容的范围判断，与会话指标是同一条规则。
-        let days = self
+        // 过期按当前内容的首尾日期判断，与会话指标是同一条规则；跨过午夜后，在重读之前两处
+        // 仍以报告的截止日为准。还没有报告时才按今天判断。
+        let clock = self.requests.report_clock();
+        let dates = self
             .report
             .as_ref()
-            .map_or(self.days, |report| report.window_days);
+            .and_then(|report| report.dates())
+            .unwrap_or_else(|| clock.window(i64::from(self.days)));
         if let Some((cached, range, copy)) = &self.session_archive.copy
-            && (*cached, *range) == (language, days)
+            && (*cached, *range) == (language, dates)
         {
             return Some(copy.clone());
         }
-        let clock = self.requests.report_clock();
-        let copy = SessionArchiveCopy::new(status, clock, days, language, self.zone());
-        self.session_archive.copy = Some((language, days, copy.clone()));
+        let copy = SessionArchiveCopy::new(status, clock, dates, language, self.zone());
+        self.session_archive.copy = Some((language, dates, copy.clone()));
         Some(copy)
     }
 
