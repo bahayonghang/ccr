@@ -1,4 +1,5 @@
 //! Explicit-path archive reads. Provider validation/parsing and SQL stay with their domain owners.
+pub mod archive_index;
 pub mod refresh;
 pub mod remote;
 

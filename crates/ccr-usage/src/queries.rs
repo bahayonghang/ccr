@@ -258,6 +258,28 @@ pub struct HomeOverviewPayload {
     pub series: Vec<HomeOverviewSeriesItem>,
 }
 
+/// Requests and tokens of one source on one local report day.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceDay {
+    /// `YYYY-MM-DD` in the report timezone.
+    pub date: String,
+    pub requests: i64,
+    pub tokens: i64,
+}
+
+/// Daily usage of one source inside the selected filter.
+///
+/// `requests` and `tokens` are the sums of `days`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceDailySeries {
+    /// Canonical source id; an id CCR does not know is kept as stored.
+    pub source: String,
+    pub requests: i64,
+    pub tokens: i64,
+    /// Days with stored rows, oldest first; days without rows are absent.
+    pub days: Vec<SourceDay>,
+}
+
 pub fn generated_at() -> String {
     Utc::now().to_rfc3339()
 }

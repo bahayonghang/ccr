@@ -6,7 +6,8 @@ use crate::{
     shell::badge,
     theme::{self, Tone},
 };
-use ccr_app::sessions::refresh::RefreshIssue;
+use ccr_app::{runtime::EnvironmentId, sessions::refresh::RefreshIssue};
+use ccr_usage::ReportTimezone;
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
@@ -51,11 +52,26 @@ pub(super) fn tag(view: &InsightsView, state: &Snapshot, cx: &App) -> Option<Any
     )
 }
 
-pub(super) fn info(state: &Snapshot, cx: &App) -> AnyElement {
-    let when = state
-        .last_success
-        .map(|date| date.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-        .unwrap_or_else(|| text(cx, "unknown", "未知").into());
+/// 本机显示归档已保存的完整索引时间，与概览同一来源、同用报告时区；
+/// SSH 快照只有进程内的捕获时间，仍写 UTC。
+fn last_complete(view: &InsightsView, state: &Snapshot) -> Option<String> {
+    let saved = match view.snapshot.as_deref() {
+        Some(InsightsSnapshot::Sessions { index, .. }) => index.and_then(|i| i.completed_at()),
+        _ => None,
+    };
+    // 索引刚提交、列表还没重读时，进程内的时间更新。
+    let at = saved.max(state.last_success)?;
+    let clock = view.requests.report_clock();
+    let local = matches!(view.requests.environment(), EnvironmentId::Local(_));
+    Some(if local && clock.timezone == ReportTimezone::Local {
+        clock.local_time(at).format("%Y-%m-%d %H:%M:%S").to_string()
+    } else {
+        at.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+    })
+}
+
+pub(super) fn info(view: &InsightsView, state: &Snapshot, cx: &App) -> AnyElement {
+    let when = last_complete(view, state).unwrap_or_else(|| text(cx, "unknown", "未知").into());
     let mut parts = vec![format!(
         "{}{when}",
         text(cx, "Last complete index: ", "上次完整索引：")

@@ -3,11 +3,14 @@ use super::{
     Node, OverviewView,
     hover_tooltip::HoverTooltipController,
     model::{DistributionBarModel, DistributionModel, InsightsModel, LeaderRowModel, LeadersModel},
-    panel,
+    panel, reading_area,
 };
 use crate::{
     locales::text,
-    shell::{badge, page_header, semantics},
+    shell::{
+        badge, page_header,
+        semantics::{self, KeyboardRing, NamedText},
+    },
     theme,
 };
 use gpui_kit::base::TestSupportExt;
@@ -40,6 +43,7 @@ pub(super) enum Leaders {
 }
 
 impl OverviewView {
+    #[inline(never)]
     pub(super) fn insights_row(
         &self,
         insights: &InsightsModel,
@@ -51,8 +55,8 @@ impl OverviewView {
         let row = div()
             .id("overview-insights-row")
             .test_support()
+            .min_w_0()
             .flex()
-            .flex_shrink_0()
             .gap(px(theme::SECTION_GAP));
         if stacked {
             row.flex_col().child(distribution).child(leaders)
@@ -87,24 +91,32 @@ impl OverviewView {
                 },
                 cx,
             ));
-        let frame = panel("overview-distribution", cx)
+        let title = text(cx, "Request distribution", "请求分布");
+        let frame = panel("overview-distribution", title, cx)
             .min_w_0()
-            .child(panel_header(
-                text(cx, "Request distribution", "请求分布"),
-                None,
-                tabs,
-                cx,
-            ));
+            .child(panel_header(title, None, tabs, cx));
         let board = match selected {
             Distribution::Hourly => distribution.hourly.as_ref(),
             Distribution::Weekday => distribution.weekday.as_ref(),
         };
         match board {
             Some(board) => frame
-                .child(bars(&board.bars, &self.dist_tooltip, cx))
-                .child(ticks(&board.ticks, cx))
-                .child(caption_line(board.peak_caption.clone(), cx)),
-            None => frame.child(empty_distribution(cx)),
+                .child(
+                    reading_area("overview-dist-plot", cx)
+                        .flex()
+                        .flex_col()
+                        .gap(px(theme::CONTROL_GAP))
+                        .child(bars(&board.bars, &self.dist_tooltip, cx))
+                        .child(ticks(&board.ticks, cx)),
+                )
+                .child(caption_line(
+                    "overview-dist-caption",
+                    board.peak_caption.clone(),
+                    cx,
+                )),
+            None => {
+                frame.child(reading_area("overview-dist-plot", cx).child(empty_distribution(cx)))
+            }
         }
     }
 
@@ -133,27 +145,29 @@ impl OverviewView {
                 |this| this.leaders = Leaders::Agents,
                 cx,
             ));
-        let mut frame = panel("overview-leaders", cx).min_w_0().child(panel_header(
-            text(cx, "Leaders", "排行"),
-            Some(text(cx, "All history", "全历史")),
-            tabs,
-            cx,
-        ));
-        let board = match selected {
-            Leaders::Models => &leaders.models,
-            Leaders::Projects => &leaders.projects,
-            Leaders::Agents => &leaders.agents,
+        let title = text(cx, "Leaders", "排行");
+        let mut frame = panel("overview-leaders", title, cx)
+            .min_w_0()
+            .child(panel_header(
+                title,
+                Some(text(cx, "All history", "全历史")),
+                tabs,
+                cx,
+            ));
+        let (board, name) = match selected {
+            Leaders::Models => (&leaders.models, text(cx, "Top models", "模型排行")),
+            Leaders::Projects => (&leaders.projects, text(cx, "Top projects", "项目排行")),
+            Leaders::Agents => (&leaders.agents, text(cx, "Top agents", "Agent 排行")),
         };
         if let Some(note) = board.partial_attribution_note.as_ref() {
-            frame = frame.child(caption_line(note.clone(), cx));
+            frame = frame.child(caption_line("overview-leaders-note", note.clone(), cx));
         }
         if board.rows.is_empty() {
             return frame.child(
                 div()
                     .id("overview-leaders-empty")
                     .test_support()
-                    .role(Role::Label)
-                    .aria_label(board.empty_message)
+                    .named_text(board.empty_message)
                     .text_color(cx.theme().muted_foreground)
                     .child(board.empty_message),
             );
@@ -162,12 +176,13 @@ impl OverviewView {
             .id("overview-leaders-list")
             .test_support()
             .role(Role::List)
+            .aria_label(name)
             .flex()
             .flex_col();
         for row in &board.rows {
             list = list.child(leader_row(row, cx));
         }
-        frame.child(list)
+        frame.child(reading_area("overview-leaders-surface", cx).child(list))
     }
 }
 
@@ -179,8 +194,8 @@ fn scope_tab(
     selected: bool,
     select: impl Fn(&mut OverviewView) + 'static,
     cx: &mut Context<OverviewView>,
-) -> Button {
-    semantics::tab(
+) -> KeyboardRing {
+    semantics::keyboard_ring(semantics::tab(
         semantics::button(
             Button::new(id)
                 .label(label)
@@ -196,7 +211,7 @@ fn scope_tab(
         selected,
         false,
         cx,
-    )
+    ))
 }
 
 fn panel_header(title: &'static str, scope: Option<&'static str>, tabs: Div, cx: &App) -> Div {
@@ -210,12 +225,11 @@ fn panel_header(title: &'static str, scope: Option<&'static str>, tabs: Div, cx:
         .child(tabs)
 }
 
-fn caption_line(caption: SharedString, cx: &App) -> Node {
+fn caption_line(id: &'static str, caption: SharedString, cx: &App) -> Node {
     div()
-        .id("overview-dist-caption")
+        .id(id)
         .test_support()
-        .role(Role::Label)
-        .aria_label(caption.clone())
+        .named_text(caption.clone())
         .mt_auto()
         .text_size(crate::theme::text_size(theme::META_SIZE))
         .text_color(cx.theme().muted_foreground)
@@ -331,8 +345,7 @@ fn bar_a11y_slot(item: &DistributionBarModel) -> Node {
     div()
         .id(item.id.clone())
         .test_support()
-        .role(Role::Label)
-        .aria_label(item.detail.clone())
+        .named_text(item.detail.clone())
         .flex_1()
         .min_w_0()
         .h_full()
@@ -363,8 +376,7 @@ fn empty_distribution(cx: &App) -> Node {
     div()
         .id("overview-dist-empty")
         .test_support()
-        .role(Role::Label)
-        .aria_label(message)
+        .named_text(message)
         .h(px(theme::DISTRIBUTION_HEIGHT))
         .flex()
         .items_center()
@@ -399,7 +411,7 @@ fn leader_row(row: &LeaderRowModel, cx: &App) -> Node {
         .child(
             div()
                 .flex_shrink_0()
-                .w(px(LEADER_COUNT_WIDTH))
+                .w(theme::text_size(LEADER_COUNT_WIDTH))
                 .text_right()
                 .font_features(theme::tabular_figures())
                 .child(row.count_text.clone()),

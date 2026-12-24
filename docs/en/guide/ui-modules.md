@@ -49,7 +49,7 @@ The Codex session page remains available at `/codex/sessions`; it is distinct fr
 
 ## SSH Boundaries In The Native GPUI Desktop
 
-`ccr-desktop` uses native destinations and platform tabs rather than the Tauri URL routes above. The status bar publishes one active execution environment:
+`ccr-desktop` uses native destinations and platform tabs rather than the Tauri URL routes above. The block at the bottom of the sidebar publishes one active execution environment:
 
 | Destination | SSH behavior |
 |---|---|

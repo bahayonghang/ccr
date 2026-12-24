@@ -136,6 +136,8 @@ pub struct InsightsView {
     #[cfg(test)]
     rendered_rows: usize,
 }
+impl gpui_kit::EventEmitter<crate::features::data_status::UsageReloaded> for InsightsView {}
+
 impl InsightsView {
     pub fn has_environment_draft(&self, cx: &gpui_kit::App) -> bool {
         self.session_ops.has_draft()
@@ -363,6 +365,9 @@ impl InsightsView {
             });
         if self.page == InsightsPage::Sessions {
             self.observe_session_operations(cx);
+        }
+        if self.page == InsightsPage::Usage {
+            cx.emit(crate::features::data_status::UsageReloaded);
         }
         self.cursor = None;
         self.before = None;

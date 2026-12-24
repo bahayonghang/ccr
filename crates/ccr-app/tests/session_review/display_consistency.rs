@@ -16,11 +16,8 @@ fn display_tag_cannot_certify_impossible_speaker_counts() {
     };
     assert_eq!(scan().upserted, 1);
     let observer = pool.get().unwrap();
-    let version = || {
-        observer
-            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
-            .unwrap()
-    };
+    log_archive_writes(&observer);
+    let writes = || archive_writes(&observer);
     for (total, users, assistants, tools, expected) in [
         (0, 0, 0, 0, Some((0, 0))),
         (2, 1, 1, 2, Some((2, 2))),
@@ -40,7 +37,7 @@ fn display_tag_cannot_certify_impossible_speaker_counts() {
                 [total, users, assistants, tools],
             )
             .unwrap();
-        let before = version();
+        let before = writes();
         let row = list_sessions(&pool, Default::default())
             .unwrap()
             .items
@@ -60,6 +57,6 @@ fn display_tag_cannot_certify_impossible_speaker_counts() {
             (cached.unchanged, cached.parsed, cached.upserted),
             (1, 0, 0)
         );
-        assert_eq!(version(), before);
+        assert_eq!(writes(), before);
     }
 }

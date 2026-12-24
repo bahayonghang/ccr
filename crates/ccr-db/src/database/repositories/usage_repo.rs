@@ -1412,6 +1412,118 @@ pub fn upsert_agent_session_source_state(
     Ok(())
 }
 
+fn has_table(conn: &Connection, name: &str) -> Result<bool, rusqlite::Error> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+        [name],
+        |row| row.get(0),
+    )
+}
+
+// 旧归档只有各来源自己的时间。任一来源失败、从未成功或时间读不出，都不能确认完整索引。
+fn legacy_session_index_completed_at(
+    conn: &Connection,
+) -> Result<Option<DateTime<Utc>>, rusqlite::Error> {
+    if !has_table(conn, "usage_session_source_state")? {
+        return Ok(None);
+    }
+    let mut stmt =
+        conn.prepare("SELECT last_success_at, last_error_code FROM usage_session_source_state")?;
+    let mut rows = stmt.query([])?;
+    let mut latest = None;
+    while let Some(row) = rows.next()? {
+        let success: Option<String> = row.get(0)?;
+        let error: Option<String> = row.get(1)?;
+        let instant = success
+            .filter(|_| error.is_none())
+            .and_then(|value| DateTime::parse_from_rfc3339(&value).ok());
+        let Some(instant) = instant else {
+            return Ok(None);
+        };
+        latest = latest.max(Some(instant.with_timezone(&Utc)));
+    }
+    Ok(latest)
+}
+
+/// Finish time of the last complete session index, or `None` when it cannot be confirmed.
+///
+/// Read-only. An archive without the saved record is a legacy archive: the latest source
+/// success stands in only when no source recorded a failure.
+pub fn session_index_completed_at(
+    conn: &Connection,
+) -> Result<Option<DateTime<Utc>>, rusqlite::Error> {
+    if has_table(conn, "usage_session_index_state")?
+        && let Some(saved) = conn
+            .query_row(
+                "SELECT last_complete_at FROM usage_session_index_state WHERE id = 1",
+                [],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+    {
+        return Ok(saved
+            .and_then(|value| DateTime::parse_from_rfc3339(&value).ok())
+            .map(|value| value.with_timezone(&Utc)));
+    }
+    legacy_session_index_completed_at(conn)
+}
+
+/// Whether any session index ran on this archive: it left summaries, a per-source state
+/// (including failed sources) or a completion record.
+///
+/// Read-only. Tables a legacy archive lacks count as empty.
+pub fn has_session_index_record(conn: &Connection) -> Result<bool, rusqlite::Error> {
+    if has_any_session_archive(conn)? {
+        return Ok(true);
+    }
+    for table in ["usage_session_source_state", "usage_session_index_state"] {
+        if has_table(conn, table)?
+            && conn.query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM {table})"),
+                [],
+                |row| row.get(0),
+            )?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Add the completion record inside the index transaction, before any source state changes.
+///
+/// The first call fixes the time inferred for a legacy archive, or an empty value when it
+/// cannot be confirmed; later calls keep the stored value.
+pub fn ensure_session_index_record(tx: &rusqlite::Transaction<'_>) -> Result<(), rusqlite::Error> {
+    // 桌面端不运行归档迁移，所以这张表只由索引任务补建，不进共用迁移。先固定推断值，之后部分
+    // 失败的索引写入新的来源时间也不会推进它。
+    let completed = session_index_completed_at(tx)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS usage_session_index_state (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            last_complete_at TEXT
+        )",
+    )?;
+    tx.execute(
+        "INSERT INTO usage_session_index_state (id, last_complete_at) VALUES (1, ?1)
+         ON CONFLICT(id) DO NOTHING",
+        [completed.map(|value| value.to_rfc3339())],
+    )?;
+    Ok(())
+}
+
+/// Save the finish time of a complete session index. Requires [`ensure_session_index_record`].
+pub fn save_session_index_completion(
+    tx: &rusqlite::Transaction<'_>,
+    completed: DateTime<Utc>,
+) -> Result<(), rusqlite::Error> {
+    tx.execute(
+        "UPDATE usage_session_index_state SET last_complete_at = ?1 WHERE id = 1",
+        [completed.to_rfc3339()],
+    )?;
+    Ok(())
+}
+
 pub fn mark_session_archive_missing_by_platform(
     conn: &Connection,
     platform: &str,

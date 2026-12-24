@@ -1,26 +1,36 @@
 //! Rendered Overview contracts in Kit's headless harness; native pixels stay out of scope.
+use super::daily::{ExactRow, ExactRowModel, exact_rows};
 use super::model::{
-    ExactRow, ExactRowModel, HeatCellModel, HeatModel, LeadersModel, OverviewReadModel, WeekChange,
-    activity_scope, build_exact_rows, exact_rows, format_average, heat_bucket, heat_thresholds,
-    latest_record, path_leaf, peak, trimmed_start, week_change,
+    HeatCellModel, HeatModel, KpiDirection, KpiNoteModel, LeadersModel, OverviewReadModel,
+    activity_scope, format_average, heat_bucket, heat_thresholds, path_leaf, peak,
 };
 use super::*;
 use crate::locales::Language;
 use crate::runtime::{
     ConfigSource, Services,
-    insights::{InsightsPaths, SessionScope, SyncFreshness, WorkbenchDay, WorkbenchPlatform},
+    insights::{
+        InsightsPaths, SessionScope, WorkbenchPlatform,
+        data_status::{LastSuccess, UsageSyncReading},
+    },
 };
 use ccr_app::{
     runtime::RuntimeOwner,
-    usage::home::{HomeInsightsSnapshot, InsightsAgentTally, InsightsTotals, InsightsWindow},
+    usage::{
+        home::{HomeInsightsSnapshot, InsightsAgentTally, InsightsTotals, InsightsWindow},
+        read::{PreviousPeriod, PreviousSummary, UsageComparison},
+    },
 };
-use ccr_usage::{InsightsDay, InsightsTally};
+use ccr_usage::{InsightsDay, InsightsTally, RecordedCost, UsagePeriodSummary};
 use chrono::NaiveDate;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Entity, SharedString, TestAppContext, WindowOptions,
+    AnyWindowHandle, AppContext, Entity, Pixels, SharedString, Size, TestAppContext, WindowOptions,
     test::{TestAppContextExt, TestWindowExt},
 };
 use std::{sync::Arc, time::Duration};
+
+mod daily_chart;
+mod layout;
+mod platforms;
 
 /// Runtime and fixture roots for tests that render a seeded report.
 struct Stage {
@@ -38,14 +48,9 @@ impl Stage {
         }
     }
 
-    fn open(
-        &self,
-        cx: &mut TestAppContext,
-        width: f32,
-        height: f32,
-    ) -> (AnyWindowHandle, Entity<OverviewView>) {
+    fn services(&self) -> Services {
         let root = self.root.path();
-        let services = Services::new(
+        Services::new(
             self.owner.handle(),
             ConfigSource::Fixture {
                 profiles: root.join("profiles.toml"),
@@ -57,7 +62,24 @@ impl Stage {
             usage_root: root.join("missing-usage"),
             archive_db: root.join("missing-archive"),
             provider_home: root.join("home"),
-        });
+        })
+    }
+
+    fn open(
+        &self,
+        cx: &mut TestAppContext,
+        width: f32,
+        height: f32,
+    ) -> (AnyWindowHandle, Entity<OverviewView>) {
+        Self::open_with(self.services(), cx, width, height)
+    }
+
+    fn open_with(
+        services: Services,
+        cx: &mut TestAppContext,
+        width: f32,
+        height: f32,
+    ) -> (AnyWindowHandle, Entity<OverviewView>) {
         cx.update(|cx| {
             gpui_kit::open_window(
                 WindowOptions {
@@ -86,6 +108,22 @@ fn show(
         cx.notify();
     });
     window.render_frame(cx);
+    assert_names_reach_the_system(window);
+}
+
+/// 系统无障碍接口给 `Role::Label` 取名时只读 value，只设 `aria_label` 的文字在读屏器里没有名称；
+/// 标题和列表则需要自己的 `aria_label`。每次显示报告或状态后都检查一遍当前页面。
+fn assert_names_reach_the_system(window: &Window) {
+    use gpui_kit::test::TestQueryExt;
+    let named = |name: Option<&str>| name.is_some_and(|name| !name.is_empty());
+    for text in window.find_all_by_role(Role::Label) {
+        assert!(named(text.value()), "{:?} has no system name", text.path());
+    }
+    for role in [Role::Heading, Role::List] {
+        for node in window.find_all_by_role(role) {
+            assert!(named(node.label()), "{:?} has no name", node.path());
+        }
+    }
 }
 
 /// Report date 2026-11-06 (a Friday), so the grid starts on Monday 2025-11-03.
@@ -169,65 +207,91 @@ fn activity_fixture() -> HomeInsightsSnapshot {
     }
 }
 
+/// 紧邻 2026-10-31 – 2026-11-06 的上一周期。
+fn previous_period(summary: PreviousSummary) -> UsageComparison {
+    let date = |day| NaiveDate::from_ymd_opt(2026, 10, day).unwrap_or_else(|| panic!("date"));
+    UsageComparison {
+        includes_today: true,
+        previous: PreviousPeriod::Bounded {
+            since: date(24),
+            until: date(30),
+            summary,
+        },
+    }
+}
+
+fn previous_summary() -> UsagePeriodSummary {
+    UsagePeriodSummary {
+        recorded_cost: RecordedCost::Known(1.2),
+        tokens: 1200,
+        requests: 100,
+        active_days: 5,
+    }
+}
+
+/// 截至 2026-11-06 的连续 `count` 天，写成 `MM-DD`。
+fn dates(count: u16) -> Vec<String> {
+    let last = NaiveDate::from_ymd_opt(2026, 11, 6).unwrap_or_else(|| panic!("date"));
+    (0..count)
+        .rev()
+        .map(|back| {
+            (last - chrono::Duration::days(i64::from(back)))
+                .format("%m-%d")
+                .to_string()
+        })
+        .collect()
+}
+
+/// 一个来源；总数取自它的每日序列。
+fn source(id: &str, daily: &[i64]) -> WorkbenchPlatform {
+    let requests = daily.iter().sum();
+    WorkbenchPlatform {
+        id: id.into(),
+        requests,
+        tokens: requests * 100,
+        requests_by_day: daily.to_vec(),
+    }
+}
+
 fn report_fixture(activity: Option<HomeInsightsSnapshot>) -> WorkbenchReport {
     WorkbenchReport {
         as_of: "2026-11-06".into(),
         window_days: 7,
         requests: 120,
         tokens: 900,
-        cost_usd: Some(1.5),
-        sessions_indexed: true,
+        recorded_cost: RecordedCost::Known(1.5),
+        comparison: previous_period(PreviousSummary::Recorded(previous_summary())),
         session_count: Some(4),
         session_scope: SessionScope::Window,
-        other_requests: 0,
-        platforms: vec![WorkbenchPlatform {
-            id: "codex".into(),
-            requests: 9,
-            tokens: 1,
-            requests_by_day: vec![0, 0, 0, 5, 2, 2, 0],
-        }],
-        days: [
-            "10-31", "11-01", "11-02", "11-03", "11-04", "11-05", "11-06",
-        ]
-        .into_iter()
-        .zip([0, 0, 0, 5, 2, 2, 0])
-        .map(|(label, codex)| WorkbenchDay {
-            label: label.into(),
-            claude: 0,
-            codex,
-            antigravity: 0,
-            opencode: 0,
-        })
-        .collect(),
-        last_sync_at: Some("2026-11-06T02:04:00Z".into()),
-        freshness: SyncFreshness {
-            local: Some("11-06 02:04".into()),
-            stale: false,
-        },
+        previous_session_count: Some(4),
+        platforms: vec![source("codex", &[0, 0, 0, 5, 2, 2, 0])],
+        days: dates(7),
         activity,
     }
 }
 
-fn days(values: &[i64]) -> Vec<WorkbenchDay> {
-    values
-        .iter()
-        .enumerate()
-        .map(|(index, value)| WorkbenchDay {
-            label: format!("d{index}"),
-            claude: *value,
-            codex: 0,
-            antigravity: 0,
-            opencode: 0,
-        })
-        .collect()
+/// 上次成功停在前一天、没有异常记录的过期状态。
+fn stale_status() -> UsageDataStatus {
+    UsageDataStatus::Known(UsageSyncReading {
+        last_success: LastSuccess::At("11-05 14:34".into()),
+        stale: true,
+        latest: None,
+    })
+}
+
+fn show_status(
+    view: &Entity<OverviewView>,
+    status: UsageDataStatus,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) {
+    view.update(cx, |this, cx| this.show_usage_status(status, cx));
+    window.render_frame(cx);
+    assert_names_reach_the_system(window);
 }
 
 #[test]
-fn latest_record_names_the_last_active_day_only_before_trailing_gaps() {
-    assert_eq!(latest_record(&days(&[0, 2, 5, 0, 0])), Some("d2"));
-    assert_eq!(latest_record(&days(&[0, 2, 5])), None, "no trailing gap");
-    assert_eq!(latest_record(&days(&[0, 0, 0])), None, "no records at all");
-    assert_eq!(latest_record(&[]), None);
+fn activity_scope_keeps_its_year() {
     // 热力图起点在一年前：口径保留年份。
     assert_eq!(
         activity_scope("2025-11-03", Language::English).as_ref(),
@@ -243,9 +307,9 @@ fn latest_record_names_the_last_active_day_only_before_trailing_gaps() {
 fn exact_rows_are_newest_first_and_fold_every_quiet_run() {
     use ExactRow::{Day, Quiet};
     assert_eq!(exact_rows(&[]), Vec::new());
-    let sample = days(&[0, 0, 2, 0, 0, 0, 5, 0]);
+    let totals = [0, 0, 2, 0, 0, 0, 5, 0];
     assert_eq!(
-        exact_rows(&sample),
+        exact_rows(&totals),
         vec![
             Quiet { first: 7, last: 7 },
             Day(6),
@@ -254,7 +318,12 @@ fn exact_rows_are_newest_first_and_fold_every_quiet_run() {
             Quiet { first: 0, last: 1 },
         ]
     );
-    let built = build_exact_rows(&sample, Language::English);
+    let mut report = report_fixture(None);
+    report.platforms = vec![source("claude", &totals)];
+    report.days = (0..8).map(|index| format!("d{index}")).collect();
+    let built = OverviewReadModel::build(&report, Language::English, "")
+        .chart
+        .exact_rows;
     assert_eq!(built.len(), 5);
     assert_eq!(
         built[0],
@@ -267,16 +336,8 @@ fn exact_rows_are_newest_first_and_fold_every_quiet_run() {
         built[1],
         ExactRowModel::Day {
             id: "overview-exact-d6".into(),
-            description: "d6: Claude Code 5; Codex 0; Antigravity 0; OpenCode 0; Chart total 5"
-                .into(),
-            cells: [
-                "d6".into(),
-                "5".into(),
-                "0".into(),
-                "0".into(),
-                "0".into(),
-                "5".into()
-            ],
+            description: "d6: Claude Code 5; Chart total 5".into(),
+            cells: vec!["d6".into(), "5".into(), "5".into()],
         }
     );
     assert_eq!(
@@ -286,20 +347,12 @@ fn exact_rows_are_newest_first_and_fold_every_quiet_run() {
             description: "d3 – d5 · no records (3 days)".into(),
         }
     );
-    assert_eq!(exact_rows(&days(&[1, 2])), vec![Day(1), Day(0)]);
-    assert_eq!(
-        exact_rows(&days(&[0, 0, 0])),
-        vec![Quiet { first: 0, last: 2 }]
-    );
+    assert_eq!(exact_rows(&[1, 2]), vec![Day(1), Day(0)]);
+    assert_eq!(exact_rows(&[0, 0, 0]), vec![Quiet { first: 0, last: 2 }]);
 }
 
 #[test]
-fn chart_trims_to_one_day_before_the_first_record() {
-    assert_eq!(trimmed_start(&days(&[0, 0, 0, 4, 0])), 2);
-    assert_eq!(trimmed_start(&days(&[0, 4])), 0);
-    assert_eq!(trimmed_start(&days(&[4, 0])), 0);
-    // 没有任何记录时保留完整窗口（全部虚线基线），不假装有起点。
-    assert_eq!(trimmed_start(&days(&[0, 0])), 0);
+fn derived_averages_compact_large_values_and_keep_one_decimal_for_small_ones() {
     assert_eq!(format_average(1500.), "1.5K");
     assert_eq!(format_average(143.4), "143");
     assert_eq!(format_average(0.25), "0.2");
@@ -308,31 +361,31 @@ fn chart_trims_to_one_day_before_the_first_record() {
 #[test]
 fn geometry_follows_the_viewport_and_the_shell_chrome() {
     let at = |width, height| Geometry::new(gpui_kit::size(px(width), px(height)));
-    // 1280×800：内容宽 1015 = 1280 − 216 侧栏 − 1 起始侧细线 − 48 内边距；
-    // 1015 × 0.24 = 243.6 收到下限 280，主列 1015 − 280 − 16 = 719。
+    // 1280×800：活动占满内容宽 1015 = 1280 − 216 侧栏 − 1 起始侧细线 − 48 内边距。
     let default = at(1280., 800.);
-    assert_eq!((default.rail_w, default.main_w), (280., 719.));
-    // 面板内宽 719 − 34 = 685，(685 − 28 − 104) / 53 = 10.4 → 10。
-    assert_eq!(default.heat_cell(), 10.);
-    assert!(!default.summary_beside() && !default.heat_scrolls());
-    // 2000×1080：内容宽 1735，比例算出 416，收到上限 360；格子收到上限 14，摘要放到右侧。
+    assert_eq!((default.padding, default.activity_w), (24., 1015.));
+    // 面板内宽 1015 − 34 = 981，(981 − 28 − 104) / 53 = 16.0 → 收到上限 14。
+    assert_eq!(default.heat_cell(), theme::HEATMAP_CELL_MAX);
+    assert!(!default.heat_scrolls());
+    // 宽屏：活动固定 910，内宽 876，(876 − 132) / 53 = 14.04 → 14，恰好放下。
     let wide = at(2000., 1080.);
-    assert_eq!((wide.rail_w, wide.main_w), (360., 1359.));
+    assert_eq!((wide.content_w, wide.activity_w), (1735., 910.));
     assert_eq!(wide.heat_cell(), 14.);
-    assert!(wide.summary_beside() && !wide.heat_scrolls());
-    // 比例落在上下限之间时取 8 的倍数：内容宽 1375 × 0.24 = 330 → 328。
-    assert_eq!(at(1640., 1000.).rail_w, 328.);
-    // 1040 宽：内容宽 775，主列 479 放不下最小格，网格在面板内横滚。
+    assert!(!wide.heat_scrolls());
+    // 1040 宽：内容宽 775，(775 − 34 − 132) / 53 = 11.5 → 11，不再横滚。
     let tight = at(1040., 800.);
-    assert_eq!((tight.rail_w, tight.main_w), (280., 479.));
-    assert_eq!(tight.heat_cell(), theme::HEATMAP_CELL_MIN);
-    assert!(tight.heat_scrolls());
-    // 960×640：单列，内边距 16，主列就是内容宽。
+    assert_eq!((tight.activity_w, tight.heat_cell()), (775., 11.));
+    assert!(!tight.heat_scrolls());
+    // 960×640：内边距 16。
     let narrow = at(960., 640.);
-    assert!(narrow.stacked);
-    assert_eq!((narrow.padding, narrow.main_w), (16., 743.));
+    assert_eq!((narrow.padding, narrow.activity_w), (16., 743.));
     assert_eq!(narrow.heat_cell(), 10.);
-    assert!(!narrow.summary_beside() && !narrow.heat_scrolls());
+    assert!(!narrow.heat_scrolls());
+    // 比窗口最小宽度还窄时放不下最小格，网格在面板内横滚。
+    let cramped = at(760., 800.);
+    assert_eq!(cramped.activity_w, 543.);
+    assert_eq!(cramped.heat_cell(), theme::HEATMAP_CELL_MIN);
+    assert!(cramped.heat_scrolls());
 }
 
 #[test]
@@ -388,17 +441,6 @@ fn activity_summary_reads_only_the_53_week_window() {
 }
 
 #[test]
-fn week_change_never_divides_by_zero() {
-    assert_eq!(week_change(0, 0), WeekChange::Same);
-    assert_eq!(week_change(5, 5), WeekChange::Same);
-    assert_eq!(week_change(5, 0), WeekChange::New);
-    assert_eq!(week_change(120, 100), WeekChange::Up(20));
-    assert_eq!(week_change(50, 100), WeekChange::Down(50));
-    assert_eq!(week_change(0, 10), WeekChange::Down(100));
-    assert_eq!(week_change(1001, 1000), WeekChange::Up(0));
-}
-
-#[test]
 fn leaders_rank_real_requests_and_shorten_project_paths() {
     let activity = activity_fixture();
     let leaders = LeadersModel::build(&activity, Language::English);
@@ -421,13 +463,7 @@ fn leaders_rank_real_requests_and_shorten_project_paths() {
 
 #[test]
 fn read_model_builds_complete_english_and_chinese_projections() {
-    let report = WorkbenchReport {
-        freshness: SyncFreshness {
-            local: Some("11-05 14:34".into()),
-            stale: true,
-        },
-        ..report_fixture(Some(activity_fixture()))
-    };
+    let report = report_fixture(Some(activity_fixture()));
     let en = OverviewReadModel::build(&report, Language::English, "");
     let zh = OverviewReadModel::build(&report, Language::Chinese, "");
 
@@ -439,9 +475,40 @@ fn read_model_builds_complete_english_and_chinese_projections() {
         zh.header.window_status.as_ref(),
         "本机用量 · 截至 2026-11-06 的 7 日"
     );
-    assert!(en.header.sync_description.contains("Last successful sync"));
-    assert!(zh.header.sync_description.contains("上次成功同步"));
-    assert!(!zh.header.sync_description.contains("Last successful sync"));
+
+    // 对比行的可见部分：周期、方向符号与百分比；持平没有方向。
+    let change = |note: &KpiNoteModel| {
+        let change = note.change.as_ref().unwrap_or_else(|| panic!("change"));
+        (
+            note.text.to_string(),
+            change.direction,
+            change.amount.to_string(),
+        )
+    };
+    assert_eq!(
+        change(&en.kpis.requests.note),
+        (
+            "vs previous 7 days".into(),
+            Some(KpiDirection::Up),
+            "20%".into()
+        )
+    );
+    assert_eq!(
+        change(&zh.kpis.tokens.note),
+        ("较前 7 天".into(), Some(KpiDirection::Down), "25%".into())
+    );
+    let mut level = report.clone();
+    level.requests = 100;
+    let level = OverviewReadModel::build(&level, Language::Chinese, "");
+    assert_eq!(
+        change(&level.kpis.requests.note),
+        ("较前 7 天".into(), None, "持平 0%".into())
+    );
+    // 会话在归档覆盖到截止日时用同一种写法。
+    assert_eq!(
+        change(&zh.kpis.sessions.note),
+        ("较前 7 天".into(), None, "持平 0%".into())
+    );
 
     let en_heat = en.heat.as_ref().unwrap_or_else(|| panic!("en heat"));
     let zh_heat = zh.heat.as_ref().unwrap_or_else(|| panic!("zh heat"));
@@ -452,9 +519,9 @@ fn read_model_builds_complete_english_and_chinese_projections() {
 }
 
 #[gpui_kit::test]
-fn heatmap_cell_size_and_summary_side_follow_the_viewport(cx: &mut TestAppContext) {
+fn heatmap_cells_follow_the_panel_and_the_summary_sits_below(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
-    for (width, height, cell, beside) in [(1280., 800., 10., false), (2000., 1080., 14., true)] {
+    for (width, height, cell) in [(1280., 800., 14.), (960., 640., 10.), (2000., 1080., 14.)] {
         let (handle, view) = stage.open(cx, width, height);
         cx.update_window(handle, |_, window, cx| {
             show(&view, report_fixture(Some(activity_fixture())), window, cx);
@@ -514,22 +581,14 @@ fn heatmap_cell_size_and_summary_side_follow_the_viewport(cx: &mut TestAppContex
                 Some("2025-11-03 · 1 requests")
             );
             let summary = window.find("overview-activity-summary").bounds();
-            if beside {
-                assert!(summary.left() >= map.right(), "{summary:?} vs {map:?}");
-                assert_eq!(summary.top(), map.top());
-            } else {
-                assert!(summary.top() >= map.bottom(), "{summary:?} vs {map:?}");
-            }
             let legend = window.find("overview-heat-legend").bounds();
-            // 图例紧贴网格下方并与网格右缘对齐；堆叠时摘要排在图例之后。
+            // 图例紧贴网格下方并与网格右缘对齐，摘要排在图例之后。
             assert!(map.bottom() <= legend.top(), "{map:?} vs {legend:?}");
             assert_eq!(legend.right(), map.right());
-            if !beside {
-                assert!(
-                    summary.top() >= legend.bottom(),
-                    "{summary:?} vs {legend:?}"
-                );
-            }
+            assert!(
+                summary.top() >= legend.bottom(),
+                "{summary:?} vs {legend:?}"
+            );
             // 摘要与无障碍句都是 53 周口径，不读全历史的 30 天和 999 次。
             assert_eq!(
                 window.find("overview-activity-longest-streak").value(),
@@ -587,18 +646,36 @@ fn heat_cell_hit_detail(
 }
 
 #[gpui_kit::test]
-fn columns_end_together_and_the_chart_keeps_no_dead_zone(cx: &mut TestAppContext) {
+fn double_tier_fills_the_width_and_panels_keep_no_dead_zone(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
-    for (width, height, rail_width) in [(1280., 800., 280.), (2000., 1080., 360.)] {
+    for (width, height) in [(1040., 800.), (1280., 800.)] {
         let (handle, view) = stage.open(cx, width, height);
         cx.update_window(handle, |_, window, cx| {
             show(&view, report_fixture(Some(activity_fixture())), window, cx);
-            let main = window.find("overview-main").bounds();
-            let rail = window.find("overview-rail").bounds();
-            assert_eq!(rail.size.width, px(rail_width));
-            assert_eq!(main.top(), rail.top());
-            assert_eq!(main.bottom(), rail.bottom());
-            // 多余高度只进每列最后一个面板；图表面板不伸展。
+            // 指标、活动、洞察行占满内容区；图表与平台对比合起来占满一行。
+            let page = window.find("overview-root").bounds();
+            let padding = px(theme::content_padding(px(width)));
+            let edges = (page.left() + padding, page.right() - padding);
+            for id in [
+                "overview-kpis",
+                "overview-activity",
+                "overview-insights-row",
+            ] {
+                let panel = window.find(id).bounds();
+                assert_eq!((panel.left(), panel.right()), edges, "{id} at {width}");
+            }
+            let platforms = window.find("overview-platforms").bounds();
+            assert_eq!(
+                (
+                    window.find("overview-usage").bounds().left(),
+                    platforms.right()
+                ),
+                edges
+            );
+            for id in ["overview-rail", "overview-actions", "overview-data-source"] {
+                assert!(window.try_find(id).is_none(), "{id} at {width}");
+            }
+            // 图表面板的绘图区一直铺到内边距，活动面板高度只由内容决定。
             let usage = window.find("overview-usage").bounds();
             let axis = window.find("overview-chart-axis").bounds();
             assert!(
@@ -606,35 +683,17 @@ fn columns_end_together_and_the_chart_keeps_no_dead_zone(cx: &mut TestAppContext
                 "{usage:?} vs {axis:?}"
             );
             let activity = window.find("overview-activity").bounds();
-            assert_eq!(activity.bottom(), main.bottom());
-            assert_eq!(
-                window.find("overview-data-source").bounds().bottom(),
-                rail.bottom()
-            );
-            // 吸收的余量均分在内容上下：内容块在活动面板主体内垂直居中，不沉底也不贴顶。
-            let body = window.find("overview-activity-body").bounds();
+            assert_eq!(activity.top() - usage.bottom(), px(theme::SECTION_GAP));
             let block = window.find("overview-activity-block").bounds();
-            let (above, below) = (block.top() - body.top(), body.bottom() - block.bottom());
-            assert!(
-                above <= below + px(1.) && below <= above + px(1.),
-                "{block:?} in {body:?}"
-            );
             assert_eq!(
-                activity.bottom() - body.bottom(),
+                activity.bottom() - block.bottom(),
                 px(theme::SECTION_GAP + 1.)
             );
-            // 右栏三个面板依次排列，洞察行在两列之下且 1:1 等高。
-            assert!(
-                window.find("overview-actions").bounds().bottom()
-                    <= window.find("overview-week").bounds().top()
-            );
-            assert!(
-                window.find("overview-week").bounds().bottom()
-                    <= window.find("overview-data-source").bounds().top()
-            );
+            // 洞察行在活动之下且 1:1 等高。
+            assert!(window.try_find("overview-week").is_none());
             let distribution = window.find("overview-distribution").bounds();
             let leaders = window.find("overview-leaders").bounds();
-            assert!(distribution.top() >= main.bottom());
+            assert!(distribution.top() >= activity.bottom());
             assert_eq!(distribution.top(), leaders.top());
             assert_eq!(distribution.bottom(), leaders.bottom());
             assert_eq!(distribution.size.width, leaders.size.width);
@@ -645,57 +704,448 @@ fn columns_end_together_and_the_chart_keeps_no_dead_zone(cx: &mut TestAppContext
     stage.owner.shutdown();
 }
 
+/// 面板 id → 面板内实色区 id。
+const CARD_PANELS: [(&str, &[&str]); 6] = [
+    ("overview-kpis", &[]),
+    ("overview-platforms", &["overview-platforms-surface"]),
+    (
+        "overview-usage",
+        &["overview-chart-plot", "overview-exact-surface"],
+    ),
+    ("overview-activity", &["overview-heat-plot"]),
+    ("overview-distribution", &["overview-dist-plot"]),
+    ("overview-leaders", &["overview-leaders-surface"]),
+];
+
+/// 与 `bounds` 完全重合的色块圆角（逻辑像素）。
+fn painted_radius(window: &Window, bounds: gpui_kit::Bounds<Pixels>) -> Option<f32> {
+    let scale = window.scale_factor();
+    let bounds = bounds.scale(scale);
+    window
+        .painted_quads()
+        .into_iter()
+        .filter(|quad| quad.bounds == bounds)
+        .map(|quad| quad.corner_radii.top_left.as_f32() / scale)
+        .reduce(f32::max)
+}
+
+/// #409：概览面板是设置页的同一种卡片，且卡片是最后一层半透明面；绘图区、表格和列表是实色。
+#[gpui_kit::test]
+fn panels_are_translucent_cards_with_opaque_reading_areas(cx: &mut TestAppContext) {
+    use crate::shell::material_tests::{contrast, fills_at, install, over};
+    // 平台对比同时出现平台行、合计行和“没有记录”一行。
+    let listed = ["claude", "codex", "kimi_code", "pi", "zcode", "mystery"];
+    let report = || WorkbenchReport {
+        platforms: listed
+            .into_iter()
+            .chain(["surplus"])
+            .zip((1..=7).rev())
+            .map(|(id, requests)| WorkbenchPlatform {
+                id: id.into(),
+                requests,
+                tokens: requests,
+                requests_by_day: vec![0, 0, 0, 0, 0, 0, requests],
+            })
+            .collect(),
+        ..report_fixture(Some(activity_fixture()))
+    };
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 2400.);
+    cx.update_window(handle, |_, window, cx| {
+        for (preference, high_contrast) in [
+            (theme::Preference::Light, false),
+            (theme::Preference::Dark, false),
+            (theme::Preference::Light, true),
+            (theme::Preference::Dark, true),
+            (theme::Preference::Black, false),
+        ] {
+            let plan = install(preference, high_contrast, window, cx);
+            let solid = high_contrast || preference == theme::Preference::Black;
+            assert_eq!(plan.uses_translucent_tokens(), !solid, "{preference:?}");
+            show(&view, report(), window, cx);
+            view.update(cx, |this, cx| {
+                this.show_exact = true;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let layers = theme::layers(cx);
+            let (card, reading) = (layers.card_bg.color(), layers.sheet_solid.color());
+            for (id, areas) in CARD_PANELS {
+                let label = format!("{preference:?} high_contrast={high_contrast} {id}");
+                let panel = window.find(id).bounds();
+                assert_eq!(painted_radius(window, panel), Some(8.), "{label}: radius");
+                // 左侧内边距里的空白点：最上面一层就是卡片，卡片之上没有别的面。
+                let fills = fills_at(window, point(panel.left() + px(4.), panel.center().y));
+                assert_eq!(fills.last(), Some(&card), "{label}: card fill {fills:?}");
+                assert_eq!(
+                    fills.iter().filter(|fill| fill.a < 1.).count(),
+                    usize::from(!solid),
+                    "{label}: the card is the only translucent layer it adds {fills:?}"
+                );
+                for area in areas {
+                    let label = format!("{label} {area}");
+                    let bounds = window.find(*area).bounds();
+                    assert!(
+                        bounds.left() >= panel.left() + px(8.)
+                            && bounds.right() <= panel.right() - px(8.)
+                            && bounds.top() >= panel.top() + px(8.)
+                            && bounds.bottom() <= panel.bottom() - px(8.),
+                        "{label}: {bounds:?} stays inside the card corners"
+                    );
+                    assert_eq!(painted_radius(window, bounds), Some(4.), "{label}: radius");
+                    let fills = fills_at(window, point(bounds.left() + px(2.), bounds.center().y));
+                    assert_eq!(fills.last(), Some(&reading), "{label}: {fills:?}");
+                    assert_eq!(reading.a, 1., "{label}: opaque");
+                }
+            }
+            // 实色区里的柱子、热力格与行都避开 4px 圆角。
+            for (inner, area) in [
+                ("overview-chart-bars", "overview-chart-plot"),
+                ("overview-exact-table", "overview-exact-surface"),
+                ("overview-heatmap", "overview-heat-plot"),
+                ("overview-dist-bars", "overview-dist-plot"),
+                ("overview-leaders-list", "overview-leaders-surface"),
+                ("overview-platform-claude", "overview-platforms-surface"),
+                ("overview-platforms-rest", "overview-platforms-surface"),
+                ("overview-platforms-none", "overview-platforms-surface"),
+            ] {
+                let (inner_bounds, area_bounds) =
+                    (window.find(inner).bounds(), window.find(area).bounds());
+                assert!(
+                    inner_bounds.left() - area_bounds.left() >= px(4.)
+                        && area_bounds.right() - inner_bounds.right() >= px(4.)
+                        && inner_bounds.top() - area_bounds.top() >= px(4.)
+                        && area_bounds.bottom() - inner_bounds.bottom() >= px(4.),
+                    "{inner} {inner_bounds:?} in {area_bounds:?}"
+                );
+            }
+            // 平台对比：文字、趋势柱和焦点环在实色区及行悬停底上都达标。
+            let idle = over([0.; 3], reading);
+            let ink = |color| over([0.; 3], color);
+            let colors = cx.theme();
+            for (state, base) in [("idle", idle), ("hover", over(idle, colors.muted))] {
+                let label = format!("{preference:?} high_contrast={high_contrast} {state}");
+                for (name, text) in [
+                    ("row", colors.foreground),
+                    ("rest", colors.secondary_foreground),
+                    ("titles and no records", colors.muted_foreground),
+                ] {
+                    let ratio = contrast(ink(text), base);
+                    assert!(ratio >= 4.5, "{label} {name}: {ratio:.2}");
+                }
+                assert!(contrast(ink(colors.ring), base) >= 3., "{label} focus ring");
+                for id in listed
+                    .into_iter()
+                    .chain(["grok", "antigravity", "opencode"])
+                {
+                    let ratio = contrast(ink(theme::chart_series(id, colors.mode)), base);
+                    assert!(ratio >= 3., "{label} {id} trend: {ratio:.2}");
+                }
+            }
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("card material: {e}"));
+    stage.owner.shutdown();
+}
+
+/// Acrylic 与 Vibrancy 的亮度随窗口背后的内容变化，`sheet` 与 `card-bg` 都压不住；面板改用不透明的
+/// `sheet-solid`，指标数字和标题在任何背景上都可读。切回 Mica 后面板恢复为半透明卡片。
+#[gpui_kit::test]
+fn panels_are_opaque_when_the_material_has_no_fixed_luminance(cx: &mut TestAppContext) {
+    use crate::material::{BackdropPreference as Backdrop, PlatformKind::*};
+    use crate::shell::material_tests::{contrast, fills_at, install_backdrop, over};
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 2400.);
+    cx.update_window(handle, |_, window, cx| {
+        for preference in [theme::Preference::Light, theme::Preference::Dark] {
+            for (choice, opaque) in [
+                ((Windows, Backdrop::Mica), false),
+                ((Windows, Backdrop::Acrylic), true),
+                ((Windows, Backdrop::MicaAlt), false),
+                ((MacOs, Backdrop::Vibrancy), true),
+            ] {
+                let plan = install_backdrop(preference, choice, window, cx);
+                show(&view, report_fixture(Some(activity_fixture())), window, cx);
+                window.render_frame(cx);
+                let layers = theme::layers(cx);
+                let expected = if opaque {
+                    layers.sheet_solid.color()
+                } else {
+                    layers.card_bg.color()
+                };
+                for (id, _) in CARD_PANELS {
+                    let label = format!("{preference:?} {plan:?} {id}");
+                    let panel = window.find(id).bounds();
+                    let fills = fills_at(window, point(panel.left() + px(4.), panel.center().y));
+                    assert_eq!(fills.last(), Some(&expected), "{label}: {fills:?}");
+                    if !opaque {
+                        continue;
+                    }
+                    // 窗口后面是纯黑或纯白时，标题、数字和次要文字仍然达标。
+                    for backing in [[0.; 3], [1.; 3]] {
+                        let base = fills.iter().copied().fold(backing, over);
+                        for ink in [cx.theme().foreground, cx.theme().muted_foreground] {
+                            let ratio = contrast(over(base, ink), base);
+                            assert!(ratio >= 4.5, "{label} over {backing:?}: {ratio:.2}");
+                        }
+                    }
+                }
+            }
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("uncontrolled card material: {e}"));
+    stage.owner.shutdown();
+}
+
 #[gpui_kit::test]
 fn activity_survives_an_unavailable_archive_and_sessions_are_named(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
     let (handle, view) = stage.open(cx, 1280., 800.);
     cx.update_window(handle, |_, window, cx| {
-        let degraded = |scope| {
-            let mut activity = activity_fixture();
-            activity.sessions_indexed = false;
-            activity.last_7_days.sessions = 0;
-            activity.previous_7_days.sessions = 0;
-            WorkbenchReport {
-                sessions_indexed: false,
-                session_count: None,
-                session_scope: scope,
-                ..report_fixture(Some(activity))
-            }
+        let degraded = |scope| WorkbenchReport {
+            session_count: None,
+            session_scope: scope,
+            ..report_fixture(Some(activity_fixture()))
         };
         show(&view, degraded(SessionScope::Unavailable), window, cx);
         assert!(window.find("overview-activity").visible());
         assert!(window.try_find("overview-heat-grid").is_some());
         assert!(window.try_find("overview-insights-row").is_some());
         assert_eq!(
-            window.find("overview-week-sessions").value(),
-            Some("Sessions: Unavailable")
-        );
-        assert_eq!(
             window.find("overview-total-sessions").value(),
             Some("Sessions: Session count unavailable")
         );
+        assert_eq!(
+            window.find("overview-total-sessions-note").label(),
+            Some("Sessions · Session count unavailable")
+        );
+        // 归档读不出只影响会话，用量指标的对比照常。
+        assert_eq!(
+            window.find("overview-total-requests-note").label(),
+            Some("Requests · vs previous 7 days · Up +20% · Previous value 100")
+        );
         show(&view, degraded(SessionScope::Unindexed), window, cx);
         assert_eq!(
-            window.find("overview-week-sessions").value(),
-            Some("Sessions: Not indexed")
+            window.find("overview-total-sessions").value(),
+            Some("Sessions: Archive not indexed")
         );
-        // 读得到时才给对比；前期为 0 写 new，不做除法。
+        // 归档覆盖到截止日时与其他指标一样写周期对比。
         show(&view, report_fixture(Some(activity_fixture())), window, cx);
         assert_eq!(
-            window.find("overview-week-requests").value(),
-            Some("Requests: last 7 days 120, prior 7 days 100, up 20%")
+            window.find("overview-total-sessions").value(),
+            Some("Sessions · 7D: 4")
         );
         assert_eq!(
-            window.find("overview-week-sessions").value(),
-            Some("Sessions: last 7 days 4, prior 7 days 4, no change")
-        );
-        assert_eq!(
-            window.find("overview-week-active-days").value(),
-            Some("Active days: last 7 days 3, prior 7 days 0, new")
+            window.find("overview-total-sessions-note").label(),
+            Some("Sessions · vs previous 7 days · Unchanged 0% · Previous value 4")
         );
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("archive unavailable: {e}"));
+    stage.owner.shutdown();
+}
+
+const KPI_IDS: [&str; 4] = [
+    "overview-total-cost",
+    "overview-total-requests",
+    "overview-total-tokens",
+    "overview-total-sessions",
+];
+
+fn note_label(window: &Window, id: &str) -> String {
+    window
+        .find(SharedString::from(format!("{id}-note")))
+        .label()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// 每格读数与说明相对指标带顶部的位置。
+fn kpi_rows(window: &Window) -> Vec<(Pixels, Pixels, Pixels)> {
+    let band = window.find("overview-kpis").bounds();
+    KPI_IDS
+        .iter()
+        .map(|id| {
+            let reading = window.find(*id).bounds();
+            let note = window
+                .find(SharedString::from(format!("{id}-note")))
+                .bounds();
+            (
+                reading.top() - band.top(),
+                reading.size.height,
+                note.top() - reading.top(),
+            )
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn kpi_readings_share_one_size_and_row_position(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    for (width, columns) in [(1280., 4), (960., 2)] {
+        // 应用默认界面字号 14px。
+        cx.update(theme::init);
+        let (handle, view) = stage.open(cx, width, 800.);
+        cx.update_window(handle, |_, window, cx| {
+            // 数字、文字状态与“无法比较”混排时，四格仍然同尺寸、同位置。
+            for (scope, recorded_cost) in [
+                (SessionScope::Window, RecordedCost::Known(1.5)),
+                (SessionScope::Unindexed, RecordedCost::Unavailable),
+                (SessionScope::Unavailable, RecordedCost::Partial(1.5)),
+                (SessionScope::Unreadable, RecordedCost::Known(1.5)),
+                (SessionScope::Stale(None), RecordedCost::Known(1.5)),
+                (
+                    SessionScope::Stale(NaiveDate::from_ymd_opt(2026, 10, 20)),
+                    RecordedCost::Known(1.5),
+                ),
+            ] {
+                let report = WorkbenchReport {
+                    session_scope: scope,
+                    session_count: (scope == SessionScope::Window).then_some(4),
+                    recorded_cost,
+                    ..report_fixture(None)
+                };
+                show(&view, report, window, cx);
+                let rows = kpi_rows(window);
+                for row in rows.chunks(columns) {
+                    assert!(row.iter().all(|cell| *cell == row[0]), "{width}: {rows:?}");
+                }
+                // 28px 读数，行高 1.2 倍。
+                for (_, height, offset) in &rows {
+                    assert!((f32::from(*height) - 33.6).abs() < 0.5, "{rows:?}");
+                    assert_eq!(*offset, rows[0].2);
+                }
+            }
+            // 界面字号 14 → 20：读数按同一比例变为 40px。
+            gpui_kit::component::Theme::global_mut(cx).font_size = px(20.);
+            show(&view, report_fixture(None), window, cx);
+            for (_, height, _) in kpi_rows(window) {
+                assert!((f32::from(height) - 48.).abs() < 0.5, "{height:?}");
+            }
+            window.remove_window();
+        })
+        .unwrap_or_else(|e| panic!("kpi geometry {width}: {e}"));
+    }
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn kpis_state_why_a_previous_period_cannot_be_compared(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 800.);
+    cx.update_window(handle, |_, window, cx| {
+        let zero = UsagePeriodSummary {
+            recorded_cost: RecordedCost::Known(0.),
+            tokens: 0,
+            requests: 0,
+            active_days: 0,
+        };
+        let cases = [
+            (
+                PreviousSummary::NoRecords,
+                "No records in previous period",
+                "上一周期无记录",
+            ),
+            (
+                PreviousSummary::Unreadable,
+                "Previous period could not be read",
+                "上一周期读取失败",
+            ),
+            (
+                PreviousSummary::Recorded(zero),
+                "Previous value was zero",
+                "上期基数为零",
+            ),
+        ];
+        for (language, summary, reason) in cases.into_iter().flat_map(|(summary, en, zh)| {
+            [
+                (Language::English, summary, en),
+                (Language::Chinese, summary, zh),
+            ]
+        }) {
+            cx.set_global(language);
+            let report = WorkbenchReport {
+                comparison: previous_period(summary),
+                ..report_fixture(None)
+            };
+            show(&view, report, window, cx);
+            for id in &KPI_IDS[..3] {
+                let label = note_label(window, id);
+                assert!(label.contains(reason), "{id}: {label}");
+                assert!(!label.contains('%'), "{id}: {label}");
+            }
+        }
+        // 估算覆盖不完整只影响费用；请求与 Token 仍可比较。
+        let uncovered = |current, previous| WorkbenchReport {
+            recorded_cost: current,
+            comparison: previous_period(PreviousSummary::Recorded(UsagePeriodSummary {
+                recorded_cost: previous,
+                ..previous_summary()
+            })),
+            ..report_fixture(None)
+        };
+        for (language, reason) in [
+            (Language::English, "Cost coverage incomplete"),
+            (Language::Chinese, "估算覆盖不完整"),
+        ] {
+            cx.set_global(language);
+            for (current, previous) in [
+                (RecordedCost::Partial(1.5), RecordedCost::Known(1.2)),
+                (RecordedCost::Mixed(1.5), RecordedCost::Known(1.2)),
+                (RecordedCost::Unavailable, RecordedCost::Known(1.2)),
+                (RecordedCost::Known(1.5), RecordedCost::Partial(1.2)),
+            ] {
+                show(&view, uncovered(current, previous), window, cx);
+                let label = note_label(window, "overview-total-cost");
+                assert!(label.contains(reason), "{current:?}: {label}");
+                assert!(!label.contains('%'), "{current:?}: {label}");
+                assert!(note_label(window, "overview-total-requests").contains("+20%"));
+            }
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("kpi reasons: {e}"));
+    stage.owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn kpis_follow_the_range_and_take_no_input(cx: &mut TestAppContext) {
+    let stage = Stage::boot(cx);
+    let (handle, view) = stage.open(cx, 1280., 800.);
+    cx.update_window(handle, |_, window, cx| {
+        for days in [7, 30, 90] {
+            let report = WorkbenchReport {
+                window_days: days,
+                ..report_fixture(None)
+            };
+            show(&view, report, window, cx);
+            assert_eq!(
+                note_label(window, "overview-total-cost"),
+                format!("Recorded cost · vs previous {days} days · Up +25% · Previous value $1.2")
+            );
+            assert_eq!(
+                window.find("overview-total-sessions").value(),
+                Some(format!("Sessions · {days}D: 4").as_str())
+            );
+        }
+        // 只读：点击不产生导航，Tab 也不会停在指标上。
+        for id in KPI_IDS {
+            window.click(id, cx);
+            assert!(!view.read(cx).has_pending(), "{id}");
+        }
+        view.update(cx, |this, cx| this.focus_main(window, cx));
+        for _ in 0..20 {
+            window.render_frame(cx);
+            for id in KPI_IDS {
+                assert_ne!(window.find(id).focused(), Some(true), "{id}");
+            }
+            window.press("tab", cx);
+        }
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("kpi input: {e}"));
     stage.owner.shutdown();
 }
 
@@ -709,13 +1159,22 @@ fn missing_projection_states_its_reason_and_draws_no_insights(cx: &mut TestAppCo
             window.find("overview-activity-unavailable").label(),
             Some("Activity unavailable")
         );
-        assert!(window.find("overview-week-unavailable").visible());
+        // 对比来自用量汇总，不依赖活动投影。
+        assert_eq!(
+            window.find("overview-total-tokens-note").label(),
+            Some("Tokens · vs previous 7 days · Down −25% · Previous value 1200")
+        );
         assert!(window.try_find("overview-heatmap").is_none());
         assert!(window.try_find("overview-insights-row").is_none());
-        // 主列与右栏仍然等高，KPI 与图表不受影响。
+        // KPI 与图表不受影响，活动面板只说明原因，不留占位高度。
+        assert!(window.find("overview-kpis").visible());
         assert_eq!(
-            window.find("overview-main").bounds().bottom(),
-            window.find("overview-rail").bounds().bottom()
+            window.find("overview-activity").bounds().bottom()
+                - window
+                    .find("overview-activity-unavailable")
+                    .bounds()
+                    .bottom(),
+            px(theme::SECTION_GAP + 1.)
         );
         assert!(window.find("overview-chart-axis").visible());
         window.remove_window();
@@ -725,110 +1184,136 @@ fn missing_projection_states_its_reason_and_draws_no_insights(cx: &mut TestAppCo
 }
 
 #[gpui_kit::test]
-fn freshness_is_stated_in_the_header_chart_and_data_source(cx: &mut TestAppContext) {
+fn recorded_days_are_a_fact_apart_from_sync_state(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
     let (handle, view) = stage.open(cx, 1280., 800.);
     cx.update_window(handle, |_, window, cx| {
         show(&view, report_fixture(None), window, cx);
-        assert_eq!(
-            window.find("overview-last-sync").label(),
-            Some("Last successful sync (any source) 11-06 02:04")
-        );
-        for id in ["overview-last-sync-stale", "overview-source-stale"] {
-            assert!(window.try_find(id).is_none(), "fresh report shows {id}");
-        }
-        // 末尾无记录的日子只写“最新记录”这一事实，与同步是否过期无关。
-        assert_eq!(
-            window.find("overview-chart-latest").label(),
-            Some("· latest record 11-05")
-        );
-        show(
-            &view,
-            WorkbenchReport {
-                last_sync_at: Some("2026-11-05T14:34:00Z".into()),
-                freshness: SyncFreshness {
-                    local: Some("11-05 14:34".into()),
-                    stale: true,
-                },
-                ..report_fixture(None)
-            },
-            window,
-            cx,
-        );
-        assert_eq!(
-            window.find("overview-last-sync").label(),
-            Some(
-                "Last successful sync (any source) 11-05 14:34. Newer usage may be missing until a sync succeeds"
-            )
-        );
+        // 只陈述有几天有记录，与同步是否过期无关，也不推断缺失原因。
+        let coverage = Some("Records on 3 of 7 days");
+        assert_eq!(window.find("overview-chart-coverage").label(), coverage);
+        show_status(&view, stale_status(), window, cx);
         assert!(window.find("overview-last-sync-stale").visible());
-        assert_eq!(
-            window.find("overview-chart-latest").label(),
-            Some("· latest record 11-05")
-        );
-        assert_eq!(
-            window.find("overview-source-stale").label(),
-            Some("Newer usage may be missing until a sync succeeds")
-        );
-        // 窗口最后一天有记录：没有末尾空白，不写“最新记录”。
-        let mut through_today = report_fixture(None);
-        if let Some(last) = through_today.days.last_mut() {
-            last.codex = 3;
-        }
-        show(&view, through_today, window, cx);
-        assert!(window.try_find("overview-chart-latest").is_none());
-        // 没有成功记录：写明未记录并算过期，但不追加“可能缺失”的推断句。
-        let unknown = |raw: Option<&str>| WorkbenchReport {
-            last_sync_at: raw.map(Into::into),
-            freshness: SyncFreshness {
-                local: None,
-                stale: true,
-            },
-            ..report_fixture(None)
-        };
-        show(&view, unknown(None), window, cx);
-        assert_eq!(
-            window.find("overview-last-sync").label(),
-            Some("No successful sync recorded (any source)")
-        );
-        assert!(window.find("overview-last-sync-stale").visible());
-        assert!(window.try_find("overview-source-stale").is_none());
-        show(&view, unknown(Some("yesterday")), window, cx);
-        assert_eq!(
-            window.find("overview-last-sync").label(),
-            Some("Sync time unreadable (any source)")
-        );
+        assert_eq!(window.find("overview-chart-coverage").label(), coverage);
+        // 每天都有记录：不写覆盖说明。
+        let mut full = report_fixture(None);
+        full.platforms.push(source("grok", &[1; 7]));
+        show(&view, full, window, cx);
+        assert!(window.try_find("overview-chart-coverage").is_none());
         window.remove_window();
     })
-    .unwrap_or_else(|e| panic!("freshness: {e}"));
+    .unwrap_or_else(|e| panic!("recorded days: {e}"));
     stage.owner.shutdown();
 }
 
 #[gpui_kit::test]
-fn no_report_keeps_columns_level_without_placeholder_panels(cx: &mut TestAppContext) {
+fn no_report_shows_no_placeholder_panels(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
     let (handle, _view) = stage.open(cx, 1280., 800.);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         for id in [
             "overview-activity",
-            "overview-week",
+            "overview-kpis",
             "overview-insights-row",
             "overview-last-sync",
         ] {
             assert!(window.try_find(id).is_none(), "no report shows {id}");
         }
-        // 主列只有用量面板，由它吸收与右栏的高度差。
+        // 只有用量面板，它也不伸展：标题加一行说明。
         let usage = window.find("overview-usage").bounds();
-        let rail = window.find("overview-rail").bounds();
-        assert_eq!(usage.bottom(), rail.bottom());
-        assert_eq!(
-            window.find("overview-data-source").bounds().bottom(),
-            rail.bottom()
-        );
+        assert!(usage.size.height < px(120.), "{usage:?}");
         window.remove_window();
     })
     .unwrap_or_else(|e| panic!("no report: {e}"));
+    stage.owner.shutdown();
+}
+
+/// 只有同时有角色和名称的节点才会进入无障碍树。
+#[gpui_kit::test]
+fn every_panel_and_chart_reading_has_a_role_and_a_name(cx: &mut TestAppContext) {
+    use gpui_kit::Role;
+    let stage = Stage::boot(cx);
+    cx.update(|cx| cx.set_global(Language::Chinese));
+    let (handle, view) = stage.open(cx, 1280., 1600.);
+    cx.update_window(handle, |_, window, cx| {
+        let check = |window: &Window, id: &'static str, role, label: &str| {
+            let node = window.find(id);
+            assert_eq!(
+                (node.role(), node.label()),
+                (Some(role), Some(label)),
+                "{id}"
+            );
+        };
+        // 还没有报告时，图表面板按当时显示的标题命名。
+        check(window, "overview-usage", Role::Group, "用量与成本");
+        show(
+            &view,
+            WorkbenchReport {
+                platforms: vec![
+                    source("claude", &[0, 0, 0, 0, 0, 30, 90]),
+                    source("zcode", &[0, 0, 0, 0, 0, 0, 4]),
+                ],
+                days: dates(7),
+                ..report_fixture(Some(activity_fixture()))
+            },
+            window,
+            cx,
+        );
+        for (id, label) in [
+            ("overview-kpis", "指标"),
+            ("overview-usage", "逐日请求"),
+            ("overview-platforms", "平台对比"),
+            ("overview-activity", "活动"),
+            ("overview-distribution", "请求分布"),
+            ("overview-leaders", "排行"),
+        ] {
+            check(window, id, Role::Group, label);
+        }
+        check(
+            window,
+            "overview-chart-coverage",
+            Role::Label,
+            "7 天中 2 天有记录",
+        );
+        check(window, "overview-chart-legend", Role::List, "图例");
+        check(
+            window,
+            "overview-chart-legend-claude",
+            Role::ListItem,
+            "Claude Code",
+        );
+        check(
+            window,
+            "overview-chart-legend-other",
+            Role::ListItem,
+            "其他",
+        );
+        // 绘图区读作一张图：范围与合计；刻度和日期不逐个播报。
+        check(
+            window,
+            "overview-chart-bars",
+            Role::Image,
+            "堆叠柱状图 · 10-31 至 11-06 · 图中合计 124 次请求",
+        );
+        for id in ["overview-chart-scale-0", "overview-chart-date-11-06"] {
+            assert_eq!(window.find(id).role(), None, "{id}");
+        }
+
+        cx.set_global(Language::English);
+        window.render_frame(cx);
+        check(window, "overview-kpis", Role::Group, "Key figures");
+        check(window, "overview-usage", Role::Group, "Daily requests");
+        check(window, "overview-chart-legend", Role::List, "Legend");
+        check(
+            window,
+            "overview-chart-bars",
+            Role::Image,
+            "Stacked bars · 10-31 to 11-06 · chart total 124 requests",
+        );
+        window.remove_window();
+    })
+    .unwrap_or_else(|e| panic!("roles: {e}"));
     stage.owner.shutdown();
 }
 
@@ -838,33 +1323,31 @@ fn chinese_copy_keeps_scopes_and_freshness(cx: &mut TestAppContext) {
     cx.update(|cx| cx.set_global(crate::locales::Language::Chinese));
     let (handle, view) = stage.open(cx, 1280., 1600.);
     cx.update_window(handle, |_, window, cx| {
-        show(
-            &view,
-            WorkbenchReport {
-                freshness: SyncFreshness {
-                    local: Some("11-05 14:34".into()),
-                    stale: true,
-                },
-                ..report_fixture(Some(activity_fixture()))
-            },
-            window,
-            cx,
-        );
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        show_status(&view, stale_status(), window, cx);
         assert_eq!(
             window.find("overview-last-sync").label(),
-            Some("上次成功同步（任意来源）11-05 14:34。同步成功前，较新的用量可能缺失")
+            Some("上次成功同步（任意来源）11-05 14:34 · 较新的用量可能不完整")
         );
         assert_eq!(
-            window.find("overview-chart-latest").label(),
-            Some("· 最新记录 11-05")
+            window.find("overview-chart-coverage").label(),
+            Some("7 天中 3 天有记录")
         );
         assert_eq!(
             heat_cell_hit_detail(&view, window, cx, 52, 4).as_deref(),
             Some("2026-11-06 · 9 次请求")
         );
         assert_eq!(
-            window.find("overview-week-active-days").value(),
-            Some("活跃天数: 近 7 日 3, 前 7 日 0, 新增")
+            window.find("overview-total-cost").value(),
+            Some("记录费用: USD 1.5")
+        );
+        assert_eq!(
+            window.find("overview-total-cost-note").label(),
+            Some("记录费用 · 较前 7 天 · 增加 +25% · 上期读数 $1.2")
+        );
+        assert_eq!(
+            window.find("overview-total-sessions-note").label(),
+            Some("会话 · 较前 7 天 · 持平 0% · 上期读数 4")
         );
         assert_eq!(
             window.find("overview-dist-caption").label(),
@@ -914,11 +1397,9 @@ fn narrow_window_is_a_single_column_without_page_overflow(cx: &mut TestAppContex
             window.find("overview-heading").bounds().left() - page.left(),
             px(16.)
         );
-        let main = window.find("overview-main").bounds();
-        let rail = window.find("overview-rail").bounds();
-        assert_eq!(main.left(), rail.left());
-        assert_eq!(main.size.width, rail.size.width);
-        assert!(rail.top() >= main.bottom(), "{rail:?} vs {main:?}");
+        let usage = window.find("overview-usage").bounds();
+        assert_eq!(usage.left() - page.left(), px(16.));
+        assert_eq!(page.right() - usage.right(), px(16.));
         // KPI 2×2。
         let cost = window.find("overview-total-cost").bounds();
         assert_eq!(
@@ -933,7 +1414,7 @@ fn narrow_window_is_a_single_column_without_page_overflow(cx: &mut TestAppContex
         assert!(leaders.top() >= distribution.bottom());
         // 整页没有可横滚的量，所有面板都在页面内边距之内。
         assert_eq!(view.read(cx).scroll.max_offset().x, px(0.));
-        // 窄宽没有确定高度：吸收余量的面板仍要按内容撑开，不能被压扁或互相重叠。
+        // 面板按内容撑开，不能被压扁或互相重叠。
         let activity = window.find("overview-activity").bounds();
         assert!(activity.top() >= window.find("overview-usage").bounds().bottom());
         let legend = window.find("overview-heat-legend").bounds();
@@ -946,16 +1427,11 @@ fn narrow_window_is_a_single_column_without_page_overflow(cx: &mut TestAppContex
             activity.bottom() - summary.bottom(),
             px(theme::SECTION_GAP + 1.)
         );
-        let source = window.find("overview-data-source").bounds();
-        assert!(source.top() >= window.find("overview-week").bounds().bottom());
-        assert!(window.find("overview-source-state").bounds().bottom() <= source.bottom());
         for id in [
             "overview-kpis",
-            "overview-platform-band",
+            "overview-platforms",
             "overview-usage",
             "overview-activity",
-            "overview-week",
-            "overview-data-source",
             "overview-distribution",
             "overview-leaders",
         ] {
@@ -1060,9 +1536,9 @@ fn distribution_and_leader_tabs_switch_in_place(cx: &mut TestAppContext) {
         let partial_caption =
             "Some usage has no project attribution; only attributed projects are listed.";
         let caption_present = |window: &Window| {
-            gpui_kit::base::test_support::snapshots(window)
-                .iter()
-                .any(|node| node.label() == Some(partial_caption))
+            window
+                .try_find("overview-leaders-note")
+                .is_some_and(|node| node.label() == Some(partial_caption))
         };
         assert!(caption_present(window));
         let mut partial = activity_fixture();
@@ -1093,7 +1569,7 @@ fn distribution_and_leader_tabs_switch_in_place(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut TestAppContext) {
+async fn overview_ranges_keep_the_shown_totals_and_preserve_exact_metrics(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
@@ -1136,29 +1612,18 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                 window_days: 7,
                 requests: 1002,
                 tokens: 338926579,
-                cost_usd: None,
-                sessions_indexed: true,
+                recorded_cost: RecordedCost::Unavailable,
+                comparison: previous_period(PreviousSummary::NoRecords),
                 session_count: Some(3),
                 session_scope: SessionScope::Window,
-                other_requests: 1000,
+                previous_session_count: Some(4),
                 platforms: vec![WorkbenchPlatform {
                     id: "codex".into(),
                     requests: 2,
                     tokens: 10,
                     requests_by_day: vec![2],
                 }],
-                days: vec![WorkbenchDay {
-                    label: "11-06".into(),
-                    claude: 0,
-                    codex: 2,
-                    antigravity: 0,
-                    opencode: 0,
-                }],
-                last_sync_at: None,
-                freshness: SyncFreshness {
-                    local: None,
-                    stale: true,
-                },
+                days: vec!["11-06".into()],
                 activity: None,
             }));
             cx.notify();
@@ -1169,8 +1634,8 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             Some("Tokens: 338,926,579")
         );
         assert_eq!(
-            window.find("overview-codex-requests").value(),
-            Some("Requests: 2")
+            window.find("overview-platform-codex").label(),
+            Some("Codex · 2 requests · 100% of requests")
         );
         assert_eq!(
             window.find("overview-total-sessions").value(),
@@ -1178,7 +1643,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
         );
         assert_eq!(
             window.find("overview-total-cost").value(),
-            Some("Cost: Cost unavailable")
+            Some("Recorded cost: Estimate unavailable")
         );
         assert!(window.try_find("overview-exact-table").is_none());
         view.update(cx, |this, cx| this.focus_main(window, cx));
@@ -1196,7 +1661,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
         assert_eq!(window.find("overview-exact-11-06").focused(), Some(true));
         assert_eq!(
             window.find("overview-exact-11-06").value(),
-            Some("11-06: Claude Code 0; Codex 2; Antigravity 0; OpenCode 0; Chart total 2"),
+            Some("11-06: Codex 2; Chart total 2"),
         );
         window.press("shift-tab", cx);
         assert_eq!(window.find("overview-exact-toggle").focused(), Some(true));
@@ -1217,15 +1682,12 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             view.update(cx, |this, cx| {
                 let mut report = seeded.as_ref().clone();
                 report.window_days = day_count;
+                report.platforms = vec![source("codex", &vec![1; usize::from(day_count)])];
                 report.days = (0..day_count)
-                    .map(|index| WorkbenchDay {
-                        label: (start + chrono::Duration::days(i64::from(index)))
+                    .map(|index| {
+                        (start + chrono::Duration::days(i64::from(index)))
                             .format("%m-%d")
-                            .to_string(),
-                        claude: 0,
-                        codex: 1,
-                        antigravity: 0,
-                        opencode: 0,
+                            .to_string()
                     })
                     .collect();
                 this.show_report(Arc::new(report));
@@ -1286,41 +1748,11 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
         view.update(cx, |this, cx| {
             let mut report = seeded.as_ref().clone();
             report.window_days = 7;
-            // 没有“未画入”说明时，轴标签就是图表面板的最后一行。
-            report.other_requests = 0;
             report.platforms = vec![
-                WorkbenchPlatform {
-                    id: "codex".into(),
-                    requests: 4,
-                    tokens: 10,
-                    requests_by_day: vec![0, 0, 1, 0, 0, 3, 0],
-                },
-                WorkbenchPlatform {
-                    id: "grok".into(),
-                    requests: 9,
-                    tokens: 3,
-                    requests_by_day: Vec::new(),
-                },
-                WorkbenchPlatform {
-                    id: "pi".into(),
-                    requests: 0,
-                    tokens: 0,
-                    requests_by_day: vec![0; 7],
-                },
+                source("codex", &[0, 0, 1, 0, 0, 3, 0]),
+                source("grok", &[0, 0, 9, 0, 0, 0, 0]),
             ];
-            report.days = [
-                "10-31", "11-01", "11-02", "11-03", "11-04", "11-05", "11-06",
-            ]
-            .into_iter()
-            .zip([0, 0, 1, 0, 0, 3, 0])
-            .map(|(label, codex)| WorkbenchDay {
-                label: label.into(),
-                claude: 0,
-                codex,
-                antigravity: 0,
-                opencode: 0,
-            })
-            .collect();
+            report.days = dates(7);
             this.show_report(Arc::new(report));
             this.show_exact = false;
             this.scroll.set_offset(Default::default());
@@ -1328,7 +1760,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             cx.notify();
         });
         window.render_frame(cx);
-        // 页头：标题、范围切换与刷新同一行。
+        // 页头：标题、范围切换与重新读取同一行。
         let heading = window.find("overview-heading").bounds();
         for id in ["overview-window-7", "overview-refresh"] {
             let control = window.find(id).bounds();
@@ -1337,56 +1769,35 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                 "{id} is not on the heading row: {control:?} vs {heading:?}"
             );
         }
-        // KPI 四栏同一行；右栏与主列等高，图表面板内没有死区。
+        // KPI 四栏同一行；图表面板内没有死区。
         assert_eq!(
             window.find("overview-total-cost").bounds().top(),
             window.find("overview-total-requests").bounds().top()
-        );
-        assert_eq!(
-            window.find("overview-rail").bounds().bottom(),
-            window.find("overview-main").bounds().bottom()
         );
         assert!(
             window.find("overview-usage").bounds().bottom()
                 - window.find("overview-chart-axis").bounds().bottom()
                 <= px(24.)
         );
-        assert!(window.find("overview-data-source").visible());
-        // 只有有逐日记录的平台单独成格；其余合并到“其他来源”并写明原因。
+        // 换报告后列表随之更新：有记录的平台各占一行，其余只点名。
         assert_eq!(
-            window.find("overview-codex-requests").value(),
-            Some("Requests: 4")
-        );
-        assert!(window.try_find("overview-grok-requests").is_none());
-        assert_eq!(
-            window.find("overview-other-grok").label(),
-            Some("Grok · 9 requests · daily split unavailable")
+            window.find("overview-platform-codex").label(),
+            Some("Codex · 4 requests · 31% of requests")
         );
         assert_eq!(
-            window.find("overview-other-pi").label(),
-            Some("Pi · no requests")
+            window.find("overview-platform-grok").label(),
+            Some("Grok · 9 requests · 69% of requests")
         );
-        // 趋势图收紧到首个有数据日（11-02）的前一天。
         assert_eq!(
-            window.find("overview-chart-since").label(),
-            Some("since 11-01")
+            window.find("overview-platforms-none").label(),
+            Some("No records: Claude Code, Antigravity, OpenCode")
         );
-        let plotted_labels: Vec<&str> = view
-            .read(cx)
-            .read_model
-            .as_ref()
-            .map(|cached| {
-                cached
-                    .model
-                    .chart
-                    .days
-                    .iter()
-                    .map(|day| day.label.as_ref())
-                    .collect()
-            })
-            .unwrap_or_default();
-        assert!(!plotted_labels.contains(&"10-31"));
-        assert_eq!(plotted_labels.first().copied(), Some("11-01"));
+        // 图表画出整个范围，开头没有记录的日子也保留。
+        assert_eq!(
+            window.find("overview-chart-coverage").label(),
+            Some("Records on 2 of 7 days")
+        );
+        assert!(window.find("overview-chart-date-10-31").visible());
         view.update(cx, |this, cx| this.focus_main(window, cx));
         for _ in 0..10 {
             window.render_frame(cx);
@@ -1402,7 +1813,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             ("overview-exact-quiet-11-06", "11-06 · no records"),
             (
                 "overview-exact-11-05",
-                "11-05: Claude Code 0; Codex 3; Antigravity 0; OpenCode 0; Chart total 3",
+                "11-05: Grok 0; Codex 3; Chart total 3",
             ),
             (
                 "overview-exact-quiet-11-03",
@@ -1410,7 +1821,7 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
             ),
             (
                 "overview-exact-11-02",
-                "11-02: Claude Code 0; Codex 1; Antigravity 0; OpenCode 0; Chart total 1",
+                "11-02: Grok 9; Codex 1; Chart total 10",
             ),
             (
                 "overview-exact-quiet-10-31",
@@ -1463,7 +1874,6 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                 let mut report = current.clone();
                 report.session_scope = scope;
                 report.session_count = None;
-                report.sessions_indexed = false;
                 this.show_report(Arc::new(report));
                 cx.notify();
             });
@@ -1473,18 +1883,25 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
                 Some(description)
             );
         }
-        for (id, link) in [
-            ("overview-open-usage", OverviewLink::Usage),
-            ("overview-open-sessions", OverviewLink::Sessions),
-            ("overview-open-commands", OverviewLink::Commands),
-            ("overview-open-install", OverviewLink::Install),
+        for (status, id, link) in [
+            (
+                stale_status(),
+                "overview-sync-usage",
+                OverviewLink::SyncUsage,
+            ),
+            (
+                UsageDataStatus::Missing,
+                "overview-open-install",
+                OverviewLink::Install,
+            ),
         ] {
+            show_status(&view, status, window, cx);
             window.click(id, cx);
             assert!(view.update(cx, |v, _| v.take_pending()) == Some(link));
         }
         window.click("overview-window-30", cx);
         assert_eq!(window.find("overview-window-30").checked(), Some(true));
-        assert!(window.try_find("overview-total-tokens").is_none());
+        assert!(window.try_find("overview-total-tokens").is_some());
         let old = RequestKey {
             environment: EnvironmentId::Local("overview".into()),
             platform: Platform::Claude,
@@ -1502,12 +1919,12 @@ async fn overview_ranges_hide_stale_totals_and_preserve_exact_metrics(cx: &mut T
     .await;
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        assert!(window.try_find("overview-total-tokens").is_none());
+        assert!(window.try_find("overview-total-tokens").is_some());
         assert!(
             window
                 .find("overview-status")
                 .label()
-                .is_some_and(|s| !s.is_empty())
+                .is_some_and(|s| s.starts_with("Update failed: "))
         );
         window.remove_window();
     })
@@ -1559,14 +1976,14 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
     let (handle, view) = stage.open(cx, 1280., 1600.);
     cx.update_window(handle, |_, window, cx| {
         cx.set_global(Language::English);
-        let report = WorkbenchReport {
-            freshness: SyncFreshness {
-                local: Some("11-05 14:34".into()),
-                stale: true,
-            },
-            ..report_fixture(Some(activity_fixture()))
-        };
-        show(&view, report, window, cx);
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        show_status(&view, stale_status(), window, cx);
+        assert_eq!(
+            window.find("overview-last-sync").label(),
+            Some(
+                "Last successful sync (any source) 11-05 14:34 · Newer usage may be incomplete"
+            )
+        );
         window.click("overview-exact-toggle", cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).model_build_count(), 1);
@@ -1602,19 +2019,15 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
 
         assert_eq!(
             window.find("overview-status").label(),
-            Some("本机用量 · 截至 2026-11-06 的 7 日")
+            Some("已更新 · 本机用量 · 截至 2026-11-06 的 7 日")
         );
         assert_eq!(
             window.find("overview-last-sync").label(),
-            Some("上次成功同步（任意来源）11-05 14:34。同步成功前，较新的用量可能缺失")
+            Some("上次成功同步（任意来源）11-05 14:34 · 较新的用量可能不完整")
         );
         assert_eq!(
-            window.find("overview-chart-since").label(),
-            Some("自 11-02 起")
-        );
-        assert_eq!(
-            window.find("overview-chart-latest").label(),
-            Some("· 最新记录 11-05")
+            window.find("overview-chart-coverage").label(),
+            Some("7 天中 3 天有记录")
         );
         assert_eq!(
             heat_cell_hit_detail(&view, window, cx, 52, 4).as_deref(),
@@ -1636,8 +2049,8 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
             Some("最忙日: 2026-11-04 · 20 次请求")
         );
         assert_eq!(
-            window.find("overview-week-requests").value(),
-            Some("请求: 近 7 日 120, 前 7 日 100, 上升 20%")
+            window.find("overview-total-requests-note").label(),
+            Some("请求 · 较前 7 天 · 增加 +20% · 上期读数 100")
         );
         assert_eq!(
             window.find("overview-exact-quiet-11-06").value(),
@@ -1672,9 +2085,11 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
             "Peak ",
             "Last successful sync",
             "no records",
-            "latest record",
+            "Records on",
             "Longest streak",
             "Busiest day",
+            "previous",
+            "Recorded cost",
         ] {
             assert!(
                 !zh_snapshot_text.iter().any(|text| text.contains(stale_en)),
@@ -1713,7 +2128,16 @@ fn switching_language_rebuilds_read_model_and_clears_old_language_copy(cx: &mut 
             })
             .flatten()
             .collect();
-        for stale_zh in ["次请求", "最近 53 周", "峰值 ", "上次成功同步", "无记录"] {
+        for stale_zh in [
+            "次请求",
+            "最近 53 周",
+            "峰值 ",
+            "上次成功同步",
+            "无记录",
+            "天有记录",
+            "较前",
+            "记录费用",
+        ] {
             assert!(
                 !en_snapshot_text.iter().any(|text| text.contains(stale_zh)),
                 "stale Chinese copy {stale_zh:?} remained after switching to English: {en_snapshot_text:?}"
@@ -1742,13 +2166,13 @@ fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppC
             Some("2026-11-06 · 9 requests")
         );
 
-        // 触发刷新期间保留上次报告而不重建模型，状态栏显示预计算的 loading 文案。
+        // 触发刷新期间保留上次报告而不重建模型，状态行显示预计算的更新中文案。
         window.click("overview-refresh", cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).model_build_count(), 1);
         assert_eq!(
             window.find("overview-status").label(),
-            Some("Reading local usage… · Last report: Local usage · 7 days ending 2026-11-06")
+            Some("Updating… · Showing: Local usage · 7 days ending 2026-11-06")
         );
 
         // 刷新得到新 7D 报告：重建并彻底替换旧读数。
@@ -1770,7 +2194,7 @@ fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppC
         assert_eq!(view.read(cx).model_build_count(), 2);
         assert_eq!(
             window.find("overview-status").label(),
-            Some("Local usage · 7 days ending 2026-11-06")
+            Some("Updated · Local usage · 7 days ending 2026-11-06")
         );
         assert_eq!(
             window.find("overview-total-requests").value(),
@@ -1785,12 +2209,15 @@ fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppC
             Some("2026-11-06 · 42 requests")
         );
 
-        // 切换到 30D：立即清空旧报告与缓存模型，不显示旧读数。
+        // 切换到 30D：读取期间继续显示 7D 的内容，也不重建模型。
         window.click("overview-window-30", cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).days, 30);
-        assert!(window.try_find("overview-total-requests").is_none());
-        assert!(window.try_find("overview-heatmap").is_none());
+        assert_eq!(
+            window.find("overview-total-requests").value(),
+            Some("Requests: 456")
+        );
+        assert!(window.try_find("overview-heatmap").is_some());
         assert_eq!(view.read(cx).model_build_count(), 2);
 
         let report_30 = WorkbenchReport {
@@ -1810,18 +2237,21 @@ fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppC
         assert_eq!(view.read(cx).model_build_count(), 3);
         assert_eq!(
             window.find("overview-status").label(),
-            Some("Local usage · 30 days ending 2026-11-06")
+            Some("Updated · Local usage · 30 days ending 2026-11-06")
         );
         assert_eq!(
             window.find("overview-total-requests").value(),
             Some("Requests: 2,345")
         );
 
-        // 切换到 90D：再次清空旧缓存并随新报告重建。
+        // 切换到 90D：同样保留 30D 的内容，再随新报告重建。
         window.click("overview-window-90", cx);
         window.render_frame(cx);
         assert_eq!(view.read(cx).days, 90);
-        assert!(window.try_find("overview-total-requests").is_none());
+        assert_eq!(
+            window.find("overview-total-requests").value(),
+            Some("Requests: 2,345")
+        );
         assert_eq!(view.read(cx).model_build_count(), 3);
 
         let report_90 = WorkbenchReport {
@@ -1841,7 +2271,7 @@ fn refresh_and_range_switch_rebuild_model_without_stale_values(cx: &mut TestAppC
         assert_eq!(view.read(cx).model_build_count(), 4);
         assert_eq!(
             window.find("overview-status").label(),
-            Some("Local usage · 90 days ending 2026-11-06")
+            Some("Updated · Local usage · 90 days ending 2026-11-06")
         );
         assert_eq!(
             window.find("overview-total-requests").value(),
@@ -1864,7 +2294,7 @@ fn switching_theme_updates_colors_without_rebuilding_read_model(cx: &mut TestApp
         let assert_painted_mode =
             |window: &Window, active: ThemeMode, stale: ThemeMode, cx: &App| {
                 let quads = window.painted_quads();
-                let panel_bg = gpui_kit::Background::from(cx.theme().background);
+                let panel_bg = gpui_kit::Background::from(theme::layers(cx).card_bg.color());
                 let kpi_bounds = window
                     .find("overview-kpis")
                     .bounds()
@@ -1931,7 +2361,7 @@ fn switching_theme_updates_colors_without_rebuilding_read_model(cx: &mut TestApp
 }
 
 /// Mirrors `Shell`'s sheet width for a viewport so headless Overview tests exercise
-/// real horizontal overflow (`1040×800` heatmap scroll and narrow platform-band scroll)
+/// real horizontal overflow (`760×800` heatmap scroll)
 /// without booting a full SQLite shell.
 struct ShellFramedOverview {
     overview: Entity<OverviewView>,
@@ -1956,20 +2386,7 @@ impl Stage {
         width: f32,
         height: f32,
     ) -> (AnyWindowHandle, Entity<OverviewView>) {
-        let root = self.root.path();
-        let services = Services::new(
-            self.owner.handle(),
-            ConfigSource::Fixture {
-                profiles: root.join("profiles.toml"),
-                registry: root.join("config.toml"),
-                delay: Duration::ZERO,
-            },
-        )
-        .with_insights_paths(InsightsPaths {
-            usage_root: root.join("missing-usage"),
-            archive_db: root.join("missing-archive"),
-            provider_home: root.join("home"),
-        });
+        let services = self.services();
         cx.update(|cx| {
             let mut overview_entity: Option<Entity<OverviewView>> = None;
             let (handle, _) = gpui_kit::open_window(
@@ -1992,30 +2409,6 @@ impl Stage {
                 .unwrap_or_else(|| panic!("framed overview entity was not constructed"));
             (handle, overview)
         })
-    }
-}
-
-fn multi_platform_report(activity: Option<HomeInsightsSnapshot>) -> WorkbenchReport {
-    let recorded = |id: &str, requests: i64| WorkbenchPlatform {
-        id: id.into(),
-        requests,
-        tokens: requests * 100,
-        requests_by_day: vec![1, 2, 0, requests, 2, 1, 0],
-    };
-    WorkbenchReport {
-        platforms: vec![
-            recorded("claude", 24),
-            recorded("codex", 18),
-            recorded("antigravity", 12),
-            recorded("opencode", 9),
-            WorkbenchPlatform {
-                id: "grok".into(),
-                requests: 5,
-                tokens: 500,
-                requests_by_day: Vec::new(),
-            },
-        ],
-        ..report_fixture(activity)
     }
 }
 
@@ -2046,123 +2439,58 @@ fn dispatch_wheel(
 }
 
 #[gpui_kit::test]
-fn vertical_wheel_over_platform_band_scrolls_page_without_horizontal_drift(
-    cx: &mut TestAppContext,
-) {
+fn wheel_over_the_platform_list_scrolls_the_page(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
-    // 960×640 下内容宽 743px，5 个平台格最小总宽 790px，平台带横向溢出且整页纵向溢出。
     let (handle, view) = stage.open_framed(cx, 960., 640.);
     cx.update_window(handle, |_, window, cx| {
-        show(
-            &view,
-            multi_platform_report(Some(activity_fixture())),
-            window,
-            cx,
-        );
-        assert!(
-            view.read(cx).scroll.max_offset().y > px(0.),
-            "overview-root must overflow vertically at 960x640"
-        );
-        assert!(
-            view.read(cx).platform_scroll.max_offset().x > px(0.),
-            "platform_scroll must overflow horizontally at 960x640"
-        );
-        assert_eq!(view.read(cx).platform_scroll.offset().x, px(0.));
-        let band = window.find("overview-platform-band").bounds();
-        let other = window.find("overview-other-sources").bounds();
-        assert!(
-            other.right() > band.right(),
-            "platform band must overflow horizontally at 960x640: {other:?} vs {band:?}"
-        );
-        let codex_left_before = window.find("overview-codex-requests").bounds().left();
-        let page_y_before = view.read(cx).scroll.offset().y;
-
-        dispatch_wheel(
-            window,
-            band.center(),
-            gpui_kit::ScrollDelta::Lines(point(0., -3.)),
-            cx,
-        );
-        window.render_frame(cx);
-
-        assert!(
-            view.read(cx).scroll.offset().y < page_y_before,
-            "vertical line wheel over platform band must scroll overview-root vertically"
-        );
-        assert_eq!(
-            view.read(cx).platform_scroll.offset().x,
-            px(0.),
-            "vertical line wheel over platform band must leave platform_scroll.x at 0"
-        );
-        assert_eq!(
-            window.find("overview-codex-requests").bounds().left(),
-            codex_left_before,
-            "vertical line wheel over platform band must not drift horizontally"
-        );
-
-        let page_y_mid = view.read(cx).scroll.offset().y;
-        let band_mid = window.find("overview-platform-band").bounds();
-        dispatch_wheel(
-            window,
-            band_mid.center(),
-            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-80.))),
-            cx,
-        );
-        window.render_frame(cx);
-        assert!(
-            view.read(cx).scroll.offset().y < page_y_mid,
-            "vertical pixel wheel over platform band must continue scrolling overview-root"
-        );
-        assert_eq!(
-            view.read(cx).platform_scroll.offset().x,
-            px(0.),
-            "vertical pixel wheel over platform band must leave platform_scroll.x at 0"
-        );
-
-        // 横向滚轮仍然可以横向滚动平台带，且不冒泡带动整页纵向滚动。
+        show(&view, report_fixture(Some(activity_fixture())), window, cx);
+        // 单列时列表在图表之下，先滚到视口里。
+        let shift = window.find("overview-platforms").bounds().top()
+            - window.find("overview-root").bounds().top();
         view.update(cx, |this, cx| {
-            this.scroll.set_offset(Default::default());
+            this.scroll.set_offset(point(px(0.), -shift));
             cx.notify();
         });
         window.render_frame(cx);
-        let page_y_before_h = view.read(cx).scroll.offset().y;
-        let band_reset = window.find("overview-platform-band").bounds();
-        dispatch_wheel(
-            window,
-            band_reset.center(),
-            gpui_kit::ScrollDelta::Pixels(point(px(-40.), px(0.))),
-            cx,
-        );
-        window.render_frame(cx);
-        assert!(
-            view.read(cx).platform_scroll.offset().x < px(0.),
-            "horizontal wheel over platform band must still scroll platform band"
-        );
-        assert_eq!(
-            view.read(cx).scroll.offset().y,
-            page_y_before_h,
-            "horizontal wheel over platform band must not scroll overview-root vertically"
-        );
+        // 最小窗口下列表收进页面宽度，自身不滚动；滚轮只带动整页纵滚。
+        let list = window.find("overview-platforms").bounds();
+        assert!(list.right() <= window.find("overview-root").bounds().right() - px(16.));
+        assert_eq!(view.read(cx).scroll.max_offset().x, px(0.));
+        for delta in [
+            gpui_kit::ScrollDelta::Lines(point(0., -3.)),
+            gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-80.))),
+        ] {
+            let before = view.read(cx).scroll.offset().y;
+            let row = window.find("overview-platform-codex").bounds();
+            dispatch_wheel(window, row.center(), delta, cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).scroll.offset().y < before);
+            assert_eq!(
+                window.find("overview-platform-codex").bounds().left(),
+                row.left()
+            );
+        }
         window.remove_window();
     })
-    .unwrap_or_else(|e| panic!("platform band vertical wheel: {e}"));
+    .unwrap_or_else(|e| panic!("platform list wheel: {e}"));
     stage.owner.shutdown();
 }
 
 #[gpui_kit::test]
 fn vertical_wheel_over_heatmap_scrolls_page_without_horizontal_drift(cx: &mut TestAppContext) {
     let stage = Stage::boot(cx);
-    // 1040×800 下主列 459px，热力图格子 8px（528px > 397px）横向溢出且整页纵向溢出。
-    let (handle, view) = stage.open_framed(cx, 1040., 800.);
+    // 窗口最小宽度 960 已放得下网格；这里用更窄的 760×800（主列 543px，528px 网格 > 481px）
+    // 检查横向溢出且整页纵向溢出。
+    let (handle, view) = stage.open_framed(cx, 760., 800.);
     cx.update_window(handle, |_, window, cx| {
         show(&view, report_fixture(Some(activity_fixture())), window, cx);
         assert!(
             view.read(cx).heat_scroll.max_offset().x > px(0.),
-            "heatmap must overflow horizontally at 1040x800"
+            "heatmap must overflow horizontally at 760x800"
         );
         assert!(
             view.read(cx).scroll.max_offset().y > px(0.),
-            "overview-root must overflow vertically at 1040x800"
+            "overview-root must overflow vertically at 760x800"
         );
         let heat_x_before = view.read(cx).heat_scroll.offset().x;
         assert!(
@@ -2373,9 +2701,9 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
     let stage = Stage::boot(cx);
     cx.update(theme::init);
     for (width, height, cell, scrolls) in [
-        (1280., 800., 10., false),
+        (1280., 800., 14., false),
         (960., 640., 10., false),
-        (1040., 800., 8., true),
+        (760., 800., 8., true),
     ] {
         let (handle, view) = stage.open_framed(cx, width, height);
         cx.update_window(handle, |_, window, cx| {
@@ -2421,10 +2749,11 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
             let expected_grid_h = 7. * cell + 6. * theme::HEATMAP_GAP;
             assert_eq!(grid.size.width, px(expected_grid_w));
             assert_eq!(grid.size.height, px(expected_grid_h));
-            let offset_x = view.read(cx).heat_scroll.offset().x;
-            let max_x = view.read(cx).heat_scroll.max_offset().x;
-            assert_eq!(grid.left(), weeks.left() + offset_x);
+            let offset_x = grid.left() - weeks.left();
+            let max_x = grid.size.width - weeks.size.width;
             if scrolls {
+                assert_eq!(view.read(cx).heat_scroll.offset().x, offset_x);
+                assert_eq!(view.read(cx).heat_scroll.max_offset().x, max_x);
                 assert!(
                     max_x > px(0.),
                     "expected horizontal overflow at {width}x{height}"
@@ -2434,9 +2763,8 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
                     "initial render at {width}x{height} must reveal latest week"
                 );
             } else {
-                assert_eq!(
-                    max_x,
-                    px(0.),
+                assert!(
+                    max_x <= px(0.),
                     "unexpected horizontal overflow at {width}x{height}"
                 );
                 assert_eq!(offset_x, px(0.));
@@ -2516,7 +2844,7 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
                     "missing painted L0 quad at (0, 1) for {width}x{height}"
                 );
             } else {
-                // 1040 宽：初始露出最新一周（周 52 贴右缘，周 0 在左缘之外）。
+                // 760 宽：初始露出最新一周（周 52 贴右缘，周 0 在左缘之外）。
                 assert_eq!(grid.right(), weeks.right());
                 assert!(grid.left() < weeks.left());
 
@@ -2545,7 +2873,7 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
                         cell,
                         Some(theme::heat_level(1, ThemeMode::Light)),
                     ),
-                    "missing painted active quad at (0, 0) after scrolling 1040x800 to week 0"
+                    "missing painted active quad at (0, 0) after scrolling 760x800 to week 0"
                 );
                 assert!(
                     has_heat_quad_at(
@@ -2555,7 +2883,7 @@ fn heatmap_merged_canvas_preserves_geometry_scroll_and_a11y_across_viewports(
                         cell,
                         Some(l0_color),
                     ),
-                    "missing painted L0 quad at (0, 1) after scrolling 1040x800 to week 0"
+                    "missing painted L0 quad at (0, 1) after scrolling 760x800 to week 0"
                 );
             }
             window.remove_window();
@@ -2578,7 +2906,7 @@ fn heatmap_theme_switch_updates_canvas_and_active_quad_fills_immediately(cx: &mu
         scroll_heatmap_into_view(&view, window, cx);
         assert_eq!(view.read(cx).model_build_count(), 1);
 
-        let cell = 10.;
+        let cell = Geometry::new(window.viewport_size()).heat_cell();
         let step = cell + theme::HEATMAP_GAP;
         let weeks = window.find("overview-heat-weeks").bounds();
         let light_l0 = theme::heat_level(0, ThemeMode::Light);
@@ -2645,15 +2973,8 @@ fn expanded_exact_table_wheel_isolates_scrollable_axis_from_page(cx: &mut TestAp
         // 30D 多日明细会超出精确值表 240px 最大高度，纵滚应只滚表内而不冒泡带动整页。
         let mut many_days = report_fixture(Some(activity_fixture()));
         many_days.window_days = 30;
-        many_days.days = (1..=25)
-            .map(|day| WorkbenchDay {
-                label: format!("10-{day:02}"),
-                claude: 3,
-                codex: 2,
-                antigravity: 1,
-                opencode: 1,
-            })
-            .collect();
+        many_days.days = dates(25);
+        many_days.platforms = vec![source("claude", &[3; 25]), source("codex", &[2; 25])];
         show(&view, many_days, window, cx);
         window.click("overview-exact-toggle", cx);
         window.render_frame(cx);
@@ -2759,7 +3080,7 @@ fn active_heatmap_cell_hover_paints_tooltip_while_empty_cell_does_not(cx: &mut T
             theme::apply(theme::Preference::Light, window, cx);
             show(&view, report_fixture(Some(activity_fixture())), window, cx);
             scroll_heatmap_into_view(&view, window, cx);
-            let cell = 10.;
+            let cell = Geometry::new(window.viewport_size()).heat_cell();
             let step = cell + theme::HEATMAP_GAP;
             let weeks = window.find("overview-heat-weeks").bounds();
             let empty_center = point(
@@ -2847,68 +3168,29 @@ fn daily_chart_canvas_hover_hits_segment_and_day_and_updates_theme_colors(cx: &m
         .update_window(handle, |_, window, cx| {
             theme::apply(theme::Preference::Light, window, cx);
             let mut report = report_fixture(Some(activity_fixture()));
-            report.days = vec![
-                WorkbenchDay {
-                    label: "11-04".into(),
-                    claude: 20,
-                    codex: 10,
-                    antigravity: 0,
-                    opencode: 0,
-                },
-                WorkbenchDay {
-                    label: "11-05".into(),
-                    claude: 0,
-                    codex: 0,
-                    antigravity: 0,
-                    opencode: 0,
-                },
-            ];
+            report.days = vec!["11-04".into(), "11-05".into()];
+            report.platforms = vec![source("claude", &[20, 0]), source("codex", &[10, 0])];
             show(&view, report, window, cx);
             let bars = window.find("overview-chart-bars").bounds();
-            let chart_model = &view
-                .read(cx)
-                .read_model
-                .as_ref()
-                .unwrap_or_else(|| panic!("chart model"))
-                .model
-                .chart;
-            let col0_x = bars.left() + bars.size.width * 0.25;
-            let col1_x = bars.left() + bars.size.width * 0.75;
-            // 底段是 Claude Code（20/30 高度），顶部空白区位于整日柱上方（11-04 满高，测试 11-05 空列与 11-04 底段）。
-            let segment_pos = point(col0_x, bars.bottom() - px(10.));
-            let day_top_pos = point(col0_x, bars.top() + px(10.));
-            let quiet_day_pos = point(col1_x, bars.center().y);
-
-            let seg_hit = chart::hit_daily_chart(
-                &chart_model.days,
-                chart_model.compact_gap,
-                bars,
-                segment_pos,
-            );
-            assert_eq!(
-                seg_hit.as_ref().map(|(_, text)| text.as_ref()),
-                Some("11-04 · Claude Code: 20 requests")
-            );
-            let top_seg_hit = chart::hit_daily_chart(
-                &chart_model.days,
-                chart_model.compact_gap,
-                bars,
-                day_top_pos,
-            );
-            assert_eq!(
-                top_seg_hit.as_ref().map(|(_, text)| text.as_ref()),
-                Some("11-04 · Codex: 10 requests")
-            );
-            let quiet_hit = chart::hit_daily_chart(
-                &chart_model.days,
-                chart_model.compact_gap,
-                bars,
-                quiet_day_pos,
-            );
-            assert_eq!(
-                quiet_hit.as_ref().map(|(_, text)| text.as_ref()),
-                Some("11-05 · 0 requests")
-            );
+            let baseline = window.find("overview-chart-scale-0").bounds().center().y;
+            let top = window.find("overview-chart-scale-30").bounds().center().y;
+            let first = window.find("overview-chart-date-11-04").bounds().center().x;
+            let second = window.find("overview-chart-date-11-05").bounds().center().x;
+            // 底段是 Claude Code（20/30 高度），其上是 Codex；11-05 没有记录。
+            let segment_pos = point(first, baseline - px(10.));
+            let day_top_pos = point(first, top + px(10.));
+            let quiet_day_pos = point(second, bars.center().y);
+            let layout = daily_chart::layout(&view, bars, window, cx);
+            for (position, expected) in [
+                (segment_pos, "11-04 · Claude Code: 20 requests"),
+                (day_top_pos, "11-04 · Codex: 10 requests"),
+                (quiet_day_pos, "11-05 · 0 requests"),
+            ] {
+                assert_eq!(
+                    layout.hit(position).map(|(_, text)| text.to_string()),
+                    Some(expected.into())
+                );
+            }
 
             // 主题切换不重建读模型，并立即更新画布中绘制的系列色块。
             let light_claude =
@@ -2996,21 +3278,10 @@ fn virtualized_exact_table_mounts_only_visible_rows_for_90d(cx: &mut TestAppCont
     let stage = Stage::boot(cx);
     let (handle, view) = stage.open_framed(cx, 1280., 800.);
     cx.update_window(handle, |_, window, cx| {
-        let start =
-            chrono::NaiveDate::from_ymd_opt(2026, 8, 1).unwrap_or_else(|| panic!("fixture date"));
         let mut report = report_fixture(Some(activity_fixture()));
         report.window_days = 90;
-        report.days = (0..90)
-            .map(|index| WorkbenchDay {
-                label: (start + chrono::Duration::days(i64::from(index)))
-                    .format("%m-%d")
-                    .to_string(),
-                claude: 4,
-                codex: 3,
-                antigravity: 2,
-                opencode: 1,
-            })
-            .collect();
+        report.days = dates(90);
+        report.platforms = vec![source("claude", &[4; 90]), source("codex", &[3; 90])];
         show(&view, report, window, cx);
         window.click("overview-exact-toggle", cx);
         window.render_frame(cx);
@@ -3023,6 +3294,7 @@ fn virtualized_exact_table_mounts_only_visible_rows_for_90d(cx: &mut TestAppCont
                         && name != "overview-exact-toggle"
                         && name != "overview-exact-table"
                         && name != "overview-exact-rows"
+                        && !name.starts_with("overview-exact-column")
                 })
             })
             .count();
@@ -3035,3 +3307,8 @@ fn virtualized_exact_table_mounts_only_visible_rows_for_90d(cx: &mut TestAppCont
     .unwrap_or_else(|e| panic!("exact virtualization check: {e}"));
     stage.owner.shutdown();
 }
+
+mod focus_ring;
+mod reload;
+mod session_archive;
+mod usage_status;

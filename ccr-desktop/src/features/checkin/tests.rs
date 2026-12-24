@@ -542,7 +542,7 @@ async fn minimum_window_keeps_account_filters_and_unfiltered_balance_totals(
         let handle = open_size(cx, &owner, root.path(), w, h);
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            window.click("nav-checkin", cx);
+            crate::shell::open_destination(window, "nav-checkin", cx);
         })
         .unwrap();
         enter_accounts(cx, handle);
@@ -635,7 +635,7 @@ async fn future_schema_first_read_has_warning_and_no_empty_state(cx: &mut TestAp
     let handle = open_size(cx, &owner, root.path(), 960., 640.);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("nav-checkin", cx);
+        crate::shell::open_destination(window, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, handle, |w| {
@@ -677,7 +677,7 @@ async fn unreadable_database_retries_into_empty_store_then_configured_provider(
     let handle = open_size(cx, &owner, root.path(), 960., 640.);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("nav-checkin", cx);
+        crate::shell::open_destination(window, "nav-checkin", cx);
     })
     .unwrap();
     cx.wait_for(handle, Duration::from_secs(10), |window, _| {

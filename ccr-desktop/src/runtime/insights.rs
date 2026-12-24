@@ -4,6 +4,7 @@ use ccr_app::environments::EnvironmentPolicy;
 use ccr_app::runtime::EnvironmentId;
 pub mod capabilities;
 pub mod claude_workbench;
+pub mod data_status;
 pub mod import;
 pub(crate) mod index;
 pub mod observer;
@@ -13,21 +14,27 @@ pub mod session_operations;
 use super::Services;
 use ccr_app::{
     runtime::{AdmissionError, Completion, RequestKey, TaskSubscription},
-    sessions::{self, SessionDetail, SessionError, SessionListRequest, SessionPage},
+    sessions::{
+        self, SessionDetail, SessionError, SessionListRequest, SessionPage,
+        archive_index::{ArchiveCoverage, ArchiveIndex, SessionWindow, read_session_window},
+    },
     usage::{
         home::{
             HomeInsightsSnapshot, InsightsSessionCounts, assemble_home_insights,
             merge_home_insights,
         },
-        read::{UsageSnapshot, read_dashboard_at, read_usage_page_at},
+        read::{
+            PreviousPeriod, UsageComparison, UsageSnapshot, read_comparison, read_dashboard_at,
+            read_usage_page_at,
+        },
         report_clock::ReportClock,
     },
 };
 use ccr_db::database::{self, DbPool};
 use ccr_store::sessions::{AgentSessionProviderRegistry, AgentSessionProviderStatus};
 use ccr_usage::{
-    AppPaths, HomeOverviewPlatformStats, HomeOverviewSeriesItem, LogsPage, LogsQuery, QueryFilter,
-    ReportTimezone, SourceKind, UsageError, UsageRecordContext,
+    AppPaths, LogsPage, LogsQuery, QueryFilter, RecordedCost, SourceDailySeries, SourceKind,
+    UsageError, UsageRecordContext,
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use std::{
@@ -157,11 +164,20 @@ impl From<UsageError> for InsightsError {
     }
 }
 
+/// What the session reading of one report range means.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SessionScope {
+    /// The count covers exactly the selected report range.
     Window,
-    AllHistory,
+    /// The count covers the range, but the last complete index ended on this earlier date.
+    Through(NaiveDate),
+    /// Not a measured count: the last complete index precedes the range, or its date
+    /// is unknown.
+    Stale(Option<NaiveDate>),
     Unindexed,
+    /// A local archive exists but cannot be read.
+    Unreadable,
+    /// No session count for this environment.
     Unavailable,
 }
 
@@ -171,49 +187,30 @@ pub struct WorkbenchReport {
     pub window_days: u16,
     pub requests: i64,
     pub tokens: i64,
-    pub cost_usd: Option<f64>,
-    pub sessions_indexed: bool,
+    /// Recorded cost with its estimate coverage, the same reading as the Usage page.
+    pub recorded_cost: RecordedCost,
+    /// Requests, tokens and recorded cost of the adjacent, equally long period.
+    pub comparison: UsageComparison,
     pub session_count: Option<i64>,
     pub session_scope: SessionScope,
-    pub other_requests: i64,
+    /// Sessions of the period in `comparison`, only when the scope is `Window`.
+    /// `None` there means the previous period could not be read.
+    pub previous_session_count: Option<i64>,
+    /// Every source with records in the range, most requests first.
     pub platforms: Vec<WorkbenchPlatform>,
-    pub days: Vec<WorkbenchDay>,
-    /// Raw RFC3339 finish time of the last successful sync run.
-    pub last_sync_at: Option<String>,
-    /// `last_sync_at` in the report timezone, computed here so rendering stays pure.
-    pub freshness: SyncFreshness,
-    /// All-history activity; `None` only when the usage projection cannot be read.
+    /// Every day of the range as `MM-DD`, oldest first.
+    pub days: Vec<String>,
+    /// All-history usage activity, without session counts; `None` only when the usage
+    /// projection cannot be read.
     pub activity: Option<HomeInsightsSnapshot>,
 }
 
-/// How current the imported usage is, in the report timezone.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SyncFreshness {
-    /// `MM-DD HH:mm`; `None` when no readable sync time is recorded.
-    pub local: Option<String>,
-    /// The last sync's local date precedes the report date, or no sync is known.
-    pub stale: bool,
-}
-
-impl SyncFreshness {
-    /// Convert a stored sync time for one report clock. A value that is not
-    /// RFC3339 has no known instant, so it carries no time and counts as stale.
-    pub fn at(last_sync_at: Option<&str>, clock: ReportClock) -> Self {
-        let Some(instant) = last_sync_at.and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
-        else {
-            return Self {
-                local: None,
-                stale: true,
-            };
-        };
-        let local = match clock.timezone {
-            ReportTimezone::Utc => instant.naive_utc(),
-            ReportTimezone::Local => instant.with_timezone(&chrono::Local).naive_local(),
-        };
-        Self {
-            local: Some(local.format("%m-%d %H:%M").to_string()),
-            stale: local.date() < clock.date(),
-        }
+impl WorkbenchReport {
+    /// First and last report date, the range every reading of this report covers.
+    pub fn dates(&self) -> Option<(NaiveDate, NaiveDate)> {
+        let until = NaiveDate::parse_from_str(&self.as_of, "%Y-%m-%d").ok()?;
+        let span = chrono::Duration::days(i64::from(self.window_days.saturating_sub(1)));
+        Some((until.checked_sub_signed(span)?, until))
     }
 }
 
@@ -222,121 +219,42 @@ pub struct WorkbenchPlatform {
     pub id: String,
     pub requests: i64,
     pub tokens: i64,
+    /// One value per day of the range, aligned with [`WorkbenchReport::days`];
+    /// the values add up to `requests`.
     pub requests_by_day: Vec<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WorkbenchDay {
-    pub label: String,
-    pub claude: i64,
-    pub codex: i64,
-    pub antigravity: i64,
-    pub opencode: i64,
+/// `[since, until]` 的每个本地日，写成投影使用的 `YYYY-MM-DD`；最多 366 天。
+fn window_dates(since: NaiveDate, until: NaiveDate) -> Vec<String> {
+    since
+        .iter_days()
+        .take_while(|date| *date <= until)
+        .take(366)
+        .map(|date| date.format("%Y-%m-%d").to_string())
+        .collect()
 }
 
-fn platform_stats(
-    map: &BTreeMap<String, HomeOverviewPlatformStats>,
-    key: &str,
-) -> HomeOverviewPlatformStats {
-    map.get(key).cloned().unwrap_or_default()
-}
-
-fn dense_days(
-    series: &[HomeOverviewSeriesItem],
-    since: NaiveDate,
-    until: NaiveDate,
-) -> Vec<WorkbenchDay> {
-    let mut cursor = since;
-    let mut days = Vec::new();
-    loop {
-        let key = cursor.format("%Y-%m-%d").to_string();
-        let found = series.iter().find(|item| item.date == key);
-        days.push(WorkbenchDay {
-            label: key.get(5..10).unwrap_or(&key).to_string(),
-            claude: found.map(|item| item.claude.requests).unwrap_or(0),
-            codex: found.map(|item| item.codex.requests).unwrap_or(0),
-            antigravity: found.map(|item| item.antigravity.requests).unwrap_or(0),
-            opencode: found.map(|item| item.opencode.requests).unwrap_or(0),
-        });
-        if cursor >= until || days.len() == 366 {
-            break;
-        }
-        let Some(next) = cursor.succ_opt() else {
-            break;
-        };
-        cursor = next;
-    }
-    days
-}
-
-fn day_column(days: &[WorkbenchDay], pick: fn(&WorkbenchDay) -> i64) -> Vec<i64> {
-    days.iter().map(pick).collect()
-}
-
-fn canonical_source_id(raw: &str) -> String {
-    SourceKind::parse_id(raw)
-        .map(|kind| kind.as_str().to_string())
-        .unwrap_or_else(|| raw.to_string())
-}
-
-fn fold_platform_stats(
-    map: &BTreeMap<String, HomeOverviewPlatformStats>,
-) -> BTreeMap<String, HomeOverviewPlatformStats> {
-    let mut folded: BTreeMap<String, HomeOverviewPlatformStats> = BTreeMap::new();
-    for (id, stats) in map {
-        let entry = folded.entry(canonical_source_id(id)).or_default();
-        entry.requests += stats.requests;
-        entry.tokens += stats.tokens;
-        entry.sessions += stats.sessions;
-    }
-    folded
-}
-
-fn workbench_platforms(
-    map: &BTreeMap<String, HomeOverviewPlatformStats>,
-    days: &[WorkbenchDay],
-) -> Vec<WorkbenchPlatform> {
-    const PRIMARY: [&str; 4] = ["claude", "codex", "antigravity", "opencode"];
-    let map = fold_platform_stats(map);
-    let mut platforms = Vec::new();
-    for id in PRIMARY {
-        let stats = platform_stats(&map, id);
-        let requests_by_day = match id {
-            "claude" => day_column(days, |day| day.claude),
-            "codex" => day_column(days, |day| day.codex),
-            "antigravity" => day_column(days, |day| day.antigravity),
-            _ => day_column(days, |day| day.opencode),
-        };
-        // The fixed daily series only contains stored claude/codex/antigravity/opencode
-        // keys. Alias totals stay on the card and are left out of a zero sparkline.
-        let requests_by_day = if requests_by_day.iter().sum::<i64>() == stats.requests {
-            requests_by_day
-        } else {
-            Vec::new()
-        };
-        platforms.push(WorkbenchPlatform {
-            id: id.to_string(),
-            requests: stats.requests,
-            tokens: stats.tokens,
-            requests_by_day,
-        });
-    }
-    let mut extras: Vec<_> = map
-        .iter()
-        .filter(|(id, stats)| {
-            !PRIMARY.contains(&id.as_str()) && (stats.requests > 0 || stats.tokens > 0)
+/// 每个有记录的来源一项，每日请求补齐到整个范围。
+fn workbench_platforms(series: Vec<SourceDailySeries>, dates: &[String]) -> Vec<WorkbenchPlatform> {
+    series
+        .into_iter()
+        .map(|source| {
+            let by_date: BTreeMap<&str, i64> = source
+                .days
+                .iter()
+                .map(|day| (day.date.as_str(), day.requests))
+                .collect();
+            WorkbenchPlatform {
+                requests_by_day: dates
+                    .iter()
+                    .map(|date| by_date.get(date.as_str()).copied().unwrap_or(0))
+                    .collect(),
+                id: source.source,
+                requests: source.requests,
+                tokens: source.tokens,
+            }
         })
-        .collect();
-    extras.sort_by(|left, right| left.0.cmp(right.0));
-    for (id, stats) in extras {
-        platforms.push(WorkbenchPlatform {
-            id: id.clone(),
-            requests: stats.requests,
-            tokens: stats.tokens,
-            requests_by_day: Vec::new(),
-        });
-    }
-    platforms
+        .collect()
 }
 
 pub enum InsightsQuery {
@@ -387,7 +305,10 @@ pub enum InsightsSnapshot {
         statuses: Vec<AgentSessionProviderStatus>,
         /// A compatible, initialized archive exists, even if it has no summaries yet.
         archive_present: bool,
-        /// False means the archive has no indexed summaries. An empty page is not a measured zero.
+        /// Saved index state of the local archive; `None` for SSH snapshots, which keep
+        /// their own in-process completion time.
+        index: Option<ArchiveIndex>,
+        /// False means no index ever ran on this archive. An empty page is not a measured zero.
         indexed: bool,
     },
     Detail(SessionDetail),
@@ -468,41 +389,54 @@ impl InsightsRequests {
             next_cursor: None,
             off_page_title: None,
         };
-        if !paths
-            .archive_db
-            .try_exists()
-            .map_err(|_| InsightsError::Archive)?
-        {
+        // 没有任何索引记录才是未索引；来源全部失败的索引也留下记录，时间按未知处理。
+        let (index, pool) = self.local_archive_index(paths)?;
+        let archive_present = pool.is_some();
+        let Some(pool) = pool.filter(|_| index != ArchiveIndex::Unindexed) else {
             return Ok(InsightsSnapshot::Sessions {
                 page: empty,
                 statuses,
-                archive_present: false,
+                archive_present,
+                index: Some(index),
                 indexed: false,
             });
-        }
-        let pool = self.archive_pool(paths)?;
-        let has_rows = {
-            let conn = pool.get().map_err(|_| InsightsError::Archive)?;
-            database::repositories::usage_repo::has_any_session_archive(&conn)
-                .map_err(|_| InsightsError::Archive)?
         };
-        if !has_rows {
-            // 空表本身不能证明索引完成，当前归档的完整扫描回执可以。
-            return Ok(InsightsSnapshot::Sessions {
-                page: empty,
-                statuses,
-                archive_present: true,
-                indexed: self.index_snapshot().last_success.is_some(),
-            });
-        }
         let page = sessions::list_sessions_with_opened(&pool, request, opened)
             .map_err(InsightsError::Session)?;
         Ok(InsightsSnapshot::Sessions {
             page,
             statuses,
             archive_present: true,
+            index: Some(index),
             indexed: true,
         })
+    }
+
+    /// The local archive if its file exists. `None` is an archive that was never created.
+    fn existing_archive(&self, paths: &InsightsPaths) -> Result<Option<DbPool>, InsightsError> {
+        if !paths
+            .archive_db
+            .try_exists()
+            .map_err(|_| InsightsError::Archive)?
+        {
+            return Ok(None);
+        }
+        self.archive_pool(paths).map(Some)
+    }
+
+    /// The saved index state, and the archive unless its file does not exist.
+    fn local_archive_index(
+        &self,
+        paths: &InsightsPaths,
+    ) -> Result<(ArchiveIndex, Option<DbPool>), InsightsError> {
+        let Some(pool) = self.existing_archive(paths)? else {
+            return Ok((ArchiveIndex::Unindexed, None));
+        };
+        let index = {
+            let conn = pool.get().map_err(|_| InsightsError::Archive)?;
+            ArchiveIndex::read(&conn).map_err(|_| InsightsError::Archive)?
+        };
+        Ok((index, Some(pool)))
     }
 
     fn archive_pool(&self, paths: &InsightsPaths) -> Result<DbPool, InsightsError> {
@@ -697,88 +631,111 @@ impl InsightsRequests {
             until: Some(as_of),
             ..QueryFilter::default()
         };
-        let home = dashboard.home_overview(&filter)?;
-        let overview = if self.services.benchmark_clock().is_some() {
-            dashboard.overview_at(&filter, clock.as_of)
-        } else {
-            dashboard.overview(&filter)
-        }
-        .ok();
-        let cost_usd = overview
-            .as_ref()
-            .map(|payload| payload.total_cost_usd)
-            .filter(|cost| cost.is_finite());
-        let last_sync_at = overview.and_then(|payload| payload.last_sync_at);
-        let freshness = SyncFreshness::at(last_sync_at.as_deref(), clock);
-        let (activity, sessions_indexed, session_count, session_scope) =
-            self.activity_window(paths, &dashboard, clock, days);
-        let series = dense_days(&home.series, since, as_of);
-        let drawn_requests: i64 = series
-            .iter()
-            .map(|day| day.claude + day.codex + day.antigravity + day.opencode)
-            .sum();
+        // 当前读数与上一周期取自同一个数据库版本，导入期间也不会错位。
+        let (series, recorded_cost, comparison) = dashboard.with_read_snapshot(|dashboard| {
+            Ok((
+                dashboard.source_daily_series(&filter)?,
+                dashboard
+                    .recorded_cost(&filter)
+                    .unwrap_or(RecordedCost::Unavailable),
+                read_comparison(dashboard, &filter, clock.as_of),
+            ))
+        })?;
+        let activity = self.read_activity(&dashboard, clock);
+        let sessions = self.read_sessions_in(paths, &dashboard, clock, (since, as_of), &comparison);
+        let (session_scope, session_count, previous_session_count) = match sessions {
+            Err(scope) => (scope, None, None),
+            Ok(window) => match window.coverage {
+                ArchiveCoverage::Unindexed => (SessionScope::Unindexed, None, None),
+                ArchiveCoverage::Stale(date) => (SessionScope::Stale(date), None, None),
+                ArchiveCoverage::Through(date) => {
+                    (SessionScope::Through(date), Some(window.count), None)
+                }
+                ArchiveCoverage::Full => {
+                    (SessionScope::Window, Some(window.count), window.previous)
+                }
+            },
+        };
+        let dates = window_dates(since, as_of);
+        let platforms = workbench_platforms(series, &dates);
+        let requests = platforms.iter().map(|platform| platform.requests).sum();
         Ok(WorkbenchReport {
             as_of: as_of.format("%Y-%m-%d").to_string(),
             window_days: days,
-            requests: home.summary.total_requests,
-            tokens: home.summary.total_tokens,
-            cost_usd,
-            sessions_indexed,
+            requests,
+            tokens: platforms.iter().map(|platform| platform.tokens).sum(),
+            recorded_cost,
+            comparison,
             session_count,
             session_scope,
-            other_requests: home.summary.total_requests.saturating_sub(drawn_requests),
-            platforms: workbench_platforms(&home.by_platform, &series),
-            days: series,
-            last_sync_at,
-            freshness,
+            previous_session_count,
+            platforms,
+            // 日期是 `YYYY-MM-DD`，界面只写月日。
+            days: dates
+                .iter()
+                .map(|date| date.get(5..).unwrap_or(date).to_string())
+                .collect(),
             activity,
         })
     }
 
-    /// All-history activity plus the session reading for the selected window.
-    /// Each source degrades alone: without the usage projection there is no
-    /// activity, and without the archive the usage half stays while sessions
-    /// read as unavailable.
-    fn activity_window(
+    /// All-history usage activity; `None` when the usage projection cannot be read.
+    fn read_activity(
+        &self,
+        dashboard: &ccr_usage::Dashboard,
+        clock: ReportClock,
+    ) -> Option<HomeInsightsSnapshot> {
+        let projected = dashboard
+            .insights(
+                &QueryFilter {
+                    timezone: clock.timezone,
+                    ..Default::default()
+                },
+                clock.date(),
+            )
+            .ok()?;
+        // 会话指标由 `read_sessions_in` 按所选范围读取，这里只要用量部分，不查归档。
+        Some(merge_home_insights(
+            projected,
+            InsightsSessionCounts::default(),
+            clock.as_of,
+        ))
+    }
+
+    /// Session readings for the report dates, or the reason there are none.
+    fn read_sessions_in(
         &self,
         paths: &InsightsPaths,
         dashboard: &ccr_usage::Dashboard,
         clock: ReportClock,
-        days: u16,
-    ) -> (
-        Option<HomeInsightsSnapshot>,
-        bool,
-        Option<i64>,
-        SessionScope,
-    ) {
-        let Ok(projected) = dashboard.insights(
-            &QueryFilter {
-                timezone: clock.timezone,
-                ..Default::default()
-            },
-            clock.date(),
-        ) else {
-            return (None, false, None, SessionScope::Unavailable);
-        };
-        // assemble 会消费投影；留一份给归档读取失败时的纯用量快照。
-        let assembled = self
-            .archive_pool(paths)
-            .ok()
-            .and_then(|pool| assemble_home_insights(projected.clone(), &pool, clock.as_of).ok());
-        let Some(snapshot) = assembled else {
-            let usage_only =
-                merge_home_insights(projected, InsightsSessionCounts::default(), clock.as_of);
-            return (Some(usage_only), false, None, SessionScope::Unavailable);
-        };
-        if !snapshot.sessions_indexed {
-            return (Some(snapshot), false, None, SessionScope::Unindexed);
+        dates: (NaiveDate, NaiveDate),
+        comparison: &UsageComparison,
+    ) -> Result<SessionWindow, SessionScope> {
+        // SSH 环境没有本机归档可读，本机的索引时间也不适用。
+        if EnvironmentPolicy::LocalOnly
+            .admit(&self.environment())
+            .is_err()
+        {
+            return Err(SessionScope::Unavailable);
         }
-        let (count, scope) = if days == 7 {
-            (snapshot.last_7_days.sessions, SessionScope::Window)
-        } else {
-            (snapshot.totals.sessions, SessionScope::AllHistory)
+        let pool = self
+            .existing_archive(paths)
+            .map_err(|_| SessionScope::Unreadable)?
+            .ok_or(SessionScope::Unindexed)?;
+        // 会话与用量使用同一报告时区的日期边界；范围读不出时不退回全部历史。
+        let range = |since, until| {
+            dashboard
+                .report_range_utc(clock.timezone, since, until)
+                .ok()
         };
-        (Some(snapshot), true, Some(count), scope)
+        let current = range(dates.0, dates.1).ok_or(SessionScope::Unavailable)?;
+        // 上一周期直接取用量对比的日期，两者始终是同一段。
+        let previous = match comparison.previous {
+            PreviousPeriod::Bounded { since, until, .. } => range(since, until),
+            PreviousPeriod::AllHistory | PreviousPeriod::IncompleteBounds => None,
+        };
+        read_session_window(&pool, clock, dates, current, previous)
+            .map_err(|_| SessionScope::Unreadable)
     }
 
     pub fn load(

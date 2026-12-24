@@ -10,18 +10,26 @@ pub(crate) mod flat_tooltip;
 mod flyout;
 mod font_picker;
 pub(crate) mod lifecycle;
+#[cfg(test)]
+pub(crate) mod material_tests;
 pub(super) mod nav_indicator;
 mod navigation_guard;
 pub(crate) mod notifications;
 pub(crate) mod page_header;
+#[cfg(test)]
+mod platform_icon_tests;
 mod platform_navigation;
 mod preferences;
 pub(crate) mod semantics;
 pub mod settings;
 mod sidebar;
-mod status;
+#[cfg(test)]
+pub(crate) use sidebar::open_destination;
 #[cfg(test)]
 mod system_settings_tests;
+mod usage_notice;
+#[cfg(test)]
+mod usage_notice_tests;
 pub(crate) mod window_state;
 use crate::{
     app::ConfigurationApp,
@@ -105,7 +113,6 @@ enum Lens {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ChromeRenderCounts {
     pub sidebar: usize,
-    pub status: usize,
     pub lens_bar: usize,
     pub overview: usize,
 }
@@ -160,7 +167,7 @@ pub struct Shell {
     fixture_settings: bool,
     slow_fixture: bool,
     sidebar: Entity<sidebar::SidebarView>,
-    status_bar: Entity<status::StatusBarView>,
+    usage_notice: usage_notice::UsageNoticeWatch,
     /// 嵌入式目的地放进自己标题行的 lens 胶囊（外壳唯一拥有 lens 状态）。
     lens_bar: Entity<page_header::LensBar>,
     navigation_focus: FocusHandle,
@@ -169,6 +176,7 @@ pub struct Shell {
     pending_profile_draft: Option<(u64, crate::features::checkin::PlatformProfileDraft)>,
     navigation_generation: u64,
     leave_focus: FocusHandle,
+    /// 侧栏底部状态块的焦点范围，与目的地列表各自独立。
     status_focus: FocusHandle,
     _appearance: Subscription,
     _activation: Subscription,
@@ -184,7 +192,6 @@ impl Shell {
     pub fn chrome_render_counts(&self, cx: &gpui_kit::App) -> ChromeRenderCounts {
         ChromeRenderCounts {
             sidebar: self.sidebar.read(cx).render_count(),
-            status: self.status_bar.read(cx).render_count(),
             lens_bar: self.lens_bar.read(cx).render_count(),
             overview: self.overview.read(cx).render_count(),
         }
@@ -195,7 +202,6 @@ impl Shell {
     pub(super) fn notify_chrome(&self, cx: &mut Context<Self>) {
         let app: &mut gpui_kit::App = cx;
         app.notify(self.sidebar.entity_id());
-        app.notify(self.status_bar.entity_id());
         app.notify(self.lens_bar.entity_id());
     }
     #[cfg(test)]
@@ -274,6 +280,9 @@ impl Shell {
             if window.is_window_active() && window.focused(cx).is_none() {
                 this.focus_main(window, cx);
             }
+            if window.is_window_active() {
+                semantics::hide_keyboard_ring(window, cx);
+            }
         });
         // 材质重新查询（R1 高对比度与系统透明效果）：窗口激活、系统明暗变化，
         // 以及下方 system_settings 的系统设置变化；与上面的外壳观察者分开登记。
@@ -316,8 +325,7 @@ impl Shell {
             this.window_bounds_changed(window, cx);
         });
         let weak_shell = cx.weak_entity();
-        let sidebar = cx.new(|_| sidebar::SidebarView::new(weak_shell.clone()));
-        let status_bar = cx.new(|cx| status::StatusBarView::new(weak_shell.clone(), cx));
+        let sidebar = cx.new(|cx| sidebar::SidebarView::new(weak_shell.clone(), cx));
         let lens_bar = cx.new(|cx| page_header::LensBar::new(weak_shell, cx));
         let configurations =
             cx.new(|cx| ConfigurationApp::new_deferred(services.clone(), window, cx));
@@ -340,6 +348,9 @@ impl Shell {
         );
         let overview =
             cx.new(|cx| crate::features::overview::OverviewView::new(services.clone(), cx));
+        let insights =
+            cx.new(|cx| crate::features::insights::InsightsView::new(services.clone(), window, cx));
+        let usage_notice = usage_notice::UsageNoticeWatch::new(&services, &overview, &insights, cx);
         let checkin =
             cx.new(|cx| crate::features::checkin::CheckinView::new(services.clone(), window, cx));
         let checkin_preferences = cx.subscribe_in(
@@ -375,9 +386,7 @@ impl Shell {
             platforms: cx.new(|cx| {
                 crate::features::platforms::PlatformsView::new(services.clone(), window, cx)
             }),
-            insights: cx.new(|cx| {
-                crate::features::insights::InsightsView::new(services.clone(), window, cx)
-            }),
+            insights,
             resources: cx.new(|cx| {
                 crate::features::resources::ResourcesView::new(services.clone(), window, cx)
             }),
@@ -428,7 +437,7 @@ impl Shell {
             ),
             slow_fixture: services.is_slow_fixture(),
             sidebar,
-            status_bar,
+            usage_notice,
             lens_bar,
             navigation_decision: None,
             pending_profile_draft: None,
@@ -436,7 +445,7 @@ impl Shell {
             leave_focus: cx.focus_handle().tab_stop(false),
             navigation_focus: cx.focus_handle().tab_stop(false),
             main_focus: cx.focus_handle().tab_stop(false),
-            status_focus: cx.focus_handle(),
+            status_focus: cx.focus_handle().tab_stop(false),
             _appearance: appearance,
             _activation: activation,
             _material_requery: material_requery,
@@ -476,54 +485,6 @@ impl Shell {
     #[cfg(test)]
     pub(crate) fn insights_view(&self) -> Entity<crate::features::insights::InsightsView> {
         self.insights.clone()
-    }
-
-    fn nav_items() -> [(&'static str, Destination, &'static str, &'static str); 13] {
-        [
-            (
-                "nav-dashboard",
-                Destination::Dashboard,
-                "Overview",
-                "运行概览",
-            ),
-            (
-                "nav-agent-sessions",
-                Destination::AgentSessions,
-                "Agent sessions",
-                "Agent 会话",
-            ),
-            (
-                "nav-mcp-manager",
-                Destination::McpManager,
-                "MCP Manager",
-                "MCP 管理",
-            ),
-            (
-                "nav-claude-code",
-                Destination::ClaudeCode,
-                "Claude Code",
-                "Claude Code",
-            ),
-            ("nav-codex", Destination::Codex, "Codex", "Codex"),
-            ("nav-grok", Destination::Grok, "Grok", "Grok"),
-            (
-                "nav-antigravity",
-                Destination::Antigravity,
-                "Antigravity",
-                "Antigravity",
-            ),
-            (
-                "nav-opencode",
-                Destination::OpenCode,
-                "OpenCode",
-                "OpenCode",
-            ),
-            ("nav-commands", Destination::Commands, "Commands", "命令"),
-            ("nav-checkin", Destination::Checkin, "Check-ins", "签到管理"),
-            ("nav-sync", Destination::Sync, "Sync", "同步"),
-            ("nav-usage", Destination::Usage, "Usage", "用量"),
-            ("nav-settings", Destination::Settings, "Settings", "设置"),
-        ]
     }
 
     fn go(
@@ -934,9 +895,15 @@ impl Shell {
                         .update(cx, |view, cx| view.focus_main_end(window, cx));
                 } else {
                     self.focus_main(window, cx);
+                    // 页面还没有可停靠的控件时，Tab 顺序会绕到侧栏；这时停在工作区本身。
+                    if self.navigation_focus.contains_focused(window, cx)
+                        || self.status_focus.contains_focused(window, cx)
+                    {
+                        window.focus(&self.main_focus, cx);
+                    }
                 }
             }
-            _ => window.focus(&self.status_focus, cx),
+            _ => window.focus(&self.active_environment.trigger_focus, cx),
         }
         cx.notify();
     }
@@ -1033,13 +1000,8 @@ impl Shell {
                 ),
             ],
             Destination::Dashboard => vec![
-                ("tool-overview", Lens::Primary, "Overview", "运行概览"),
-                (
-                    "tool-monitoring",
-                    Lens::Monitoring,
-                    "Monitoring",
-                    "全局监控",
-                ),
+                ("tool-overview", Lens::Primary, "Summary", "汇总"),
+                ("tool-monitoring", Lens::Monitoring, "Monitoring", "监控"),
             ],
             Destination::Commands
             | Destination::AgentSessions
@@ -1230,13 +1192,24 @@ impl Render for Shell {
                     let Some(link) = this.overview.update(cx, |view, _| view.take_pending()) else {
                         return;
                     };
-                    let (destination, lens) = match link {
-                        OverviewLink::Usage => (Destination::Usage, Lens::Primary),
-                        OverviewLink::Commands => (Destination::Commands, Lens::Primary),
-                        OverviewLink::Install => (Destination::Usage, Lens::Install),
-                        OverviewLink::Sessions => (Destination::AgentSessions, Lens::Primary),
-                    };
-                    this.go(destination, lens, window, cx);
+                    match link {
+                        OverviewLink::SyncUsage => {
+                            this.go(Destination::Usage, Lens::Primary, window, cx);
+                            this.insights
+                                .update(cx, |view, cx| view.open_sync_panel(cx));
+                        }
+                        OverviewLink::Sessions => {
+                            this.go(Destination::AgentSessions, Lens::Primary, window, cx);
+                        }
+                        OverviewLink::Install => {
+                            this.go(Destination::Usage, Lens::Install, window, cx);
+                        }
+                        OverviewLink::Platform(platform) => {
+                            if let Some(destination) = Destination::for_platform(platform) {
+                                this.go(destination, Lens::Primary, window, cx);
+                            }
+                        }
+                    }
                 });
             });
         }
@@ -1276,12 +1249,6 @@ impl Render for Shell {
             page = page.child(tools);
         }
         let content = page.child(div().flex_1().min_h_0().child(body));
-        let status_bar = self.status_bar.clone().cached(
-            gpui_kit::StyleRefinement::default()
-                .w_full()
-                .h(px(theme::STATUS_HEIGHT))
-                .flex_shrink_0(),
-        );
         let workspace = div()
             .id("application-sheet")
             .relative()
@@ -1291,7 +1258,8 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .overflow_hidden()
-            // 内容区 sheet 与侧栏共用雾面层，顶边与起始边各 1px sheet-edge 细线；顶角齐平，不画阴影。
+            // 内容区铺一层 sheet，侧栏底色由侧栏自己决定；顶边与起始边各 1px sheet-edge 细线，
+            // 顶角齐平，不画阴影。
             .bg(sheet_bg)
             .border_t(px(theme::SHEET_EDGE))
             .border_l(px(theme::SHEET_EDGE))
@@ -1307,9 +1275,8 @@ impl Render for Shell {
                     .min_w_0()
                     .min_h_0()
                     .child(content),
-            )
-            .child(status_bar);
-        let workspace = workspace.children(self.environment_menu(window, cx));
+            );
+        let environment_menu = self.environment_menu(window, cx);
         let frame = div()
             .id("application-frame")
             .size_full()
@@ -1344,7 +1311,10 @@ impl Render for Shell {
                     }
                 }),
             );
-        let frame = frame.child(navigation).child(workspace);
+        let frame = frame
+            .child(navigation)
+            .child(workspace)
+            .children(environment_menu);
         // 外壳根不画底色：Mica 时窗口材质透出，不透明时由 Root 插件铺 window-bg。
         let root = div().id("ccr-shell").relative().size_full().child(frame);
         if let Some(started_at) = frame_start {

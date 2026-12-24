@@ -49,7 +49,7 @@ Codex 的 session 页面仍位于 `/codex/sessions`，与已下线的通用 Sess
 
 ## GPUI 原生桌面：SSH 能力边界
 
-`ccr-desktop` 使用原生目的地与平台 tab，不使用上述 Tauri URL 路由。当前执行环境由状态栏统一发布：
+`ccr-desktop` 使用原生目的地与平台 tab，不使用上述 Tauri URL 路由。当前执行环境由侧栏底部的状态块统一发布：
 
 | 目的地 | SSH 行为 |
 |---|---|

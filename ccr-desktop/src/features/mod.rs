@@ -1,6 +1,7 @@
 pub mod checkin;
 pub mod configs;
 pub mod converter;
+pub(crate) mod data_status;
 pub mod environments;
 pub mod insights;
 pub mod install;
@@ -12,4 +13,5 @@ pub mod platforms;
 pub mod profiles;
 pub mod resources;
 pub mod sync;
+mod usage_copy;
 pub mod workbench;

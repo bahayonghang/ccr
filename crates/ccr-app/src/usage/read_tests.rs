@@ -324,7 +324,7 @@ fn previous_period_uses_adjacent_calendar_dates_and_every_current_filter() {
     let PreviousPeriod::Bounded {
         since,
         until,
-        summary: Ok(Some(previous)),
+        summary: PreviousSummary::Recorded(previous),
     } = comparison.previous
     else {
         panic!("expected the previous period readings");
@@ -393,7 +393,7 @@ fn comparison_distinguishes_open_ends_missing_records_and_measured_zero() {
     assert!(matches!(
         read(jan1, jan1).comparison.unwrap().previous,
         PreviousPeriod::Bounded {
-            summary: Ok(None),
+            summary: PreviousSummary::NoRecords,
             ..
         }
     ));
@@ -402,7 +402,7 @@ fn comparison_distinguishes_open_ends_missing_records_and_measured_zero() {
     let comparison = report.comparison.unwrap();
     assert!(!comparison.includes_today);
     let PreviousPeriod::Bounded {
-        summary: Ok(Some(previous)),
+        summary: PreviousSummary::Recorded(previous),
         ..
     } = comparison.previous
     else {
@@ -422,7 +422,7 @@ fn comparison_distinguishes_open_ends_missing_records_and_measured_zero() {
     let comparison = report.comparison.unwrap();
     assert!(comparison.includes_today);
     let PreviousPeriod::Bounded {
-        summary: Ok(Some(previous)),
+        summary: PreviousSummary::Recorded(previous),
         ..
     } = comparison.previous
     else {
@@ -470,7 +470,7 @@ fn previous_summary_failure_preserves_current_readings() {
     assert!(matches!(
         report.comparison.unwrap().previous,
         PreviousPeriod::Bounded {
-            summary: Err(_),
+            summary: PreviousSummary::Unreadable,
             ..
         }
     ));

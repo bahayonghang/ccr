@@ -2,6 +2,8 @@ use super::*;
 use gpui_kit::component::IconName;
 
 impl Destination {
+    /// 平台目的地使用通用 Lucide 图标，不用平台标志；来源与使用条件见
+    /// `.trellis/research/gpui-platform-marks.md`，更换前先更新那份记录（#420）。
     pub(super) fn icon(self) -> IconName {
         match self {
             Self::Dashboard => IconName::LayoutDashboard,
@@ -31,6 +33,19 @@ impl Destination {
             Destination::OpenCode => Some(Platform::OpenCode),
             _ => None,
         }
+    }
+
+    /// Sidebar destination that hosts `platform`'s workbench.
+    pub(super) fn for_platform(platform: Platform) -> Option<Self> {
+        [
+            Self::ClaudeCode,
+            Self::Codex,
+            Self::Grok,
+            Self::Antigravity,
+            Self::OpenCode,
+        ]
+        .into_iter()
+        .find(|destination| destination.platform() == Some(platform))
     }
 }
 
@@ -281,6 +296,90 @@ mod tests {
             window.remove_window();
         })
         .unwrap_or_else(|e| panic!("platform ids: {e}"));
+        owner.shutdown();
+    }
+
+    #[gpui_kit::test]
+    async fn overview_platform_rows_open_each_workbench(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::test::{TestAppContextExt, TestWindowExt};
+
+        cx.executor().allow_parking();
+        use crate::features::overview::dense_fixture::{Variant, build_in_tempdir};
+        let (_root, owner, services, _) = build_in_tempdir(Variant::AllPlatforms);
+        let (handle, _) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            gpui_kit::open_window(
+                gpui_kit::WindowOptions {
+                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
+                        gpui_kit::point(px(0.), px(0.)),
+                        gpui_kit::size(px(1280.), px(1600.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |window, cx| {
+                    cx.new(|cx| {
+                        Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
+                    })
+                },
+            )
+            .unwrap_or_else(|e| panic!("window: {e}"))
+        });
+        for (index, (row, nav, page)) in [
+            (
+                "overview-platform-claude",
+                "nav-claude-code",
+                "page-claude-code",
+            ),
+            ("overview-platform-codex", "nav-codex", "page-codex"),
+            ("overview-platform-grok", "nav-grok", "page-grok"),
+            (
+                "overview-platform-antigravity",
+                "nav-antigravity",
+                "page-antigravity",
+            ),
+            (
+                "overview-platform-opencode",
+                "nav-opencode",
+                "page-opencode",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            cx.update_window(handle, |_, window, cx| window.click("nav-dashboard", cx))
+                .unwrap_or_else(|e| panic!("dashboard: {e}"));
+            cx.wait_for(handle, std::time::Duration::from_secs(10), |window, _| {
+                window.try_find(row).is_some()
+            })
+            .await;
+            cx.update_window(handle, |_, window, cx| {
+                if index % 2 == 0 {
+                    window.click(row, cx);
+                } else {
+                    // 键盘：从页头逐个 Tab 到平台行，再按 Enter。
+                    window.focus_next(cx);
+                    for _ in 0..60 {
+                        window.render_frame(cx);
+                        if window.find(row).focused() == Some(true) {
+                            break;
+                        }
+                        window.press("tab", cx);
+                    }
+                    assert_eq!(window.find(row).focused(), Some(true), "tab to {row}");
+                    window.press("enter", cx);
+                }
+                window.render_frame(cx);
+                window.simulate_next_frame(cx);
+                window.render_frame(cx);
+                assert!(window.try_find(page).is_some(), "{row} did not open {page}");
+                assert_eq!(window.find(nav).checked(), Some(true), "{nav}");
+                assert_eq!(window.find("tool-home").checked(), Some(true), "{row}");
+            })
+            .unwrap_or_else(|e| panic!("{row}: {e}"));
+        }
+        cx.update_window(handle, |_, window, _| window.remove_window())
+            .unwrap_or_else(|e| panic!("close: {e}"));
         owner.shutdown();
     }
 

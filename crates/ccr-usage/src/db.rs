@@ -14,15 +14,13 @@ use crate::{
         DailyTrendDto, HeatmapPoint, HomeOverviewPayload, HomeOverviewPlatformStats,
         HomeOverviewSeriesItem, HomeOverviewSummary, ModelBreakdown, OverviewPayload,
         ProjectBreakdown, ProviderBreakdownDto, RecordedCost, SourceBreakdownDto,
-        TaggedProviderBreakdown, TokenSummary, UsagePeriodSummary, UsageRecordDto,
+        SourceDailySeries, SourceDay, TaggedProviderBreakdown, TokenSummary, UsagePeriodSummary,
+        UsageRecordDto,
     },
-    source::{SourceKind, parse_source_filter},
+    source::{SourceKind, merged_antigravity_sql, parse_source_filter},
+    sync_status::{USAGE_IMPORT_COMMANDS, UsageSyncStatus},
     timezone::{ResolvedZone, parse_stored_timestamp, register_functions},
 };
-
-// 用量导入命令族，计入“上次成功同步”。上游来源：bahayonghang/llmuasage
-// `src/store/run_log.rs` 的 `USAGE_IMPORT_COMMANDS`（main@adf657d）；升级 llmusage CLI 时一并核对。
-const USAGE_IMPORT_COMMANDS: [&str; 3] = ["sync", "sync --rebuild", "hook-run"];
 
 fn recorded_cost_columns() -> String {
     const PRICED: &str =
@@ -97,6 +95,17 @@ impl SqlFilter {
         self.params.push(value.into());
     }
 
+    fn push_any(&mut self, column: &str, values: Vec<&str>) {
+        if let [value] = values[..] {
+            self.push(format!("{column} = ?"), value.to_string());
+            return;
+        }
+        let placeholders = vec!["?"; values.len()].join(", ");
+        self.push_raw(format!("{column} IN ({placeholders})"));
+        self.params
+            .extend(values.into_iter().map(|value| value.to_string().into()));
+    }
+
     fn push_raw(&mut self, clause: impl Into<String>) {
         self.clauses.push(clause.into());
     }
@@ -146,17 +155,17 @@ impl QueryFilter {
         let prefix = alias.map(|value| format!("{value}.")).unwrap_or_default();
         let mut filter = SqlFilter::new();
         if let Some(source) = self.source {
-            let (column, value) = match self.source_projection {
-                SourceProjection::Stored => (
-                    format!("{prefix}source"),
-                    source.storage_key(schema_version),
+            let column = format!("{prefix}source");
+            match self.source_projection {
+                // 直接比较存储值，来源索引仍可用。
+                SourceProjection::Stored => {
+                    filter.push_any(&column, source.storage_keys(schema_version));
+                }
+                SourceProjection::UsagePage => filter.push(
+                    format!("{} = ?", self.projected_source(&column)),
+                    source.as_str().to_string(),
                 ),
-                SourceProjection::UsagePage => (
-                    self.projected_source(&format!("{prefix}source")),
-                    source.as_str(),
-                ),
-            };
-            filter.push(format!("{column} = ?"), value.to_string());
+            }
         }
         if let Some(model) = self.model.as_ref() {
             filter.push(format!("{prefix}model = ?"), model.clone());
@@ -186,9 +195,7 @@ impl QueryFilter {
 
     fn projected_source(&self, column: &str) -> String {
         match self.source_projection {
-            SourceProjection::Stored => {
-                format!("CASE WHEN {column} = 'gemini' THEN 'antigravity' ELSE {column} END")
-            }
+            SourceProjection::Stored => merged_antigravity_sql(column),
             SourceProjection::UsagePage => format!("ccr_usage_source_key({column})"),
         }
     }
@@ -327,6 +334,24 @@ impl Dashboard {
         self.zone(timezone).date_at(instant)
     }
 
+    /// Half-open UTC bounds `[start, end)` of the closed report-date range
+    /// `[since, until]`, so callers can count other records over the same days.
+    pub fn report_range_utc(
+        &self,
+        timezone: ReportTimezone,
+        since: NaiveDate,
+        until: NaiveDate,
+    ) -> Result<(chrono::DateTime<chrono::Utc>, chrono::DateTime<chrono::Utc>), UsageError> {
+        let zone = self.zone(timezone);
+        let end = until
+            .succ_opt()
+            .ok_or_else(|| UsageError::Query(format!("invalid local date boundary: {until}")))?;
+        Ok((
+            zone.local_date_start_utc(since)?,
+            zone.local_date_start_utc(end)?,
+        ))
+    }
+
     pub fn overview(&self, filter: &QueryFilter) -> Result<OverviewPayload, UsageError> {
         self.overview_with_clock(filter, None)
     }
@@ -352,6 +377,7 @@ impl Dashboard {
         self.ensure_feature_for_filter(FeatureKey::Overview, filter)?;
         let zone = self.zone(filter.timezone);
         let bucket_filter = filter.bucket_filter(None, &zone, self.schema_version())?;
+        let source = filter.projected_source("source");
         let cutoff =
             (as_of - chrono::Duration::hours(24)).to_rfc3339_opts(SecondsFormat::Secs, true);
         let sql = format!(
@@ -373,7 +399,7 @@ impl Dashboard {
                 COALESCE(SUM(event_count), 0),
                 COALESCE(SUM(CASE WHEN {recent} THEN event_count ELSE 0 END), 0),
                 COALESCE(SUM(cost_with_cache_usd), 0.0),
-                COUNT(DISTINCT source),
+                COUNT(DISTINCT {source}),
                 COUNT(*)
             FROM filtered
             CROSS JOIN (SELECT ? AS value, ? AS upper) AS cutoff
@@ -458,6 +484,20 @@ impl Dashboard {
             tracing::warn!(?error, "llmusage report: freshness query failed");
             (None, None)
         })
+    }
+
+    /// Read when usage was last imported and how the latest import ended.
+    ///
+    /// Unlike the freshness fields of [`OverviewPayload`], a failed read is an
+    /// error here, so it cannot be mistaken for "no import recorded". `now`
+    /// decides whether the worker lock has expired. Opens its own read
+    /// snapshot; do not call it inside [`Self::with_read_snapshot`].
+    pub fn usage_sync_status(
+        &self,
+        now: chrono::DateTime<chrono::Utc>,
+    ) -> Result<UsageSyncStatus, UsageError> {
+        // 记录与锁必须取自同一版本：同步恰好在两次读取之间结束时，不能误报未正常结束。
+        self.with_read_snapshot(|dashboard| Ok(crate::sync_status::read(&dashboard.conn, now)?))
     }
 
     /// Report heading metadata for a cursor page, without recalculating charts or totals.
@@ -1024,9 +1064,11 @@ impl Dashboard {
 
     pub fn diagnostics(&self) -> Result<DiagnosticsPayload, UsageError> {
         self.capabilities.ensure(FeatureKey::Diagnostics)?;
-        let sql = r#"
+        let source = merged_antigravity_sql("f.source");
+        let sql = format!(
+            r#"
             SELECT
-                CASE WHEN f.source = 'gemini' THEN 'antigravity' ELSE f.source END AS canonical_source,
+                {source} AS canonical_source,
                 SUM(CASE WHEN f.state = 'live' THEN 1 ELSE 0 END),
                 SUM(CASE WHEN f.state = 'missing' THEN 1 ELSE 0 END),
                 SUM(CASE WHEN f.state = 'deleted_by_user' THEN 1 ELSE 0 END),
@@ -1036,8 +1078,9 @@ impl Dashboard {
             LEFT JOIN source_sync_status s ON s.source = f.source
             GROUP BY canonical_source
             ORDER BY canonical_source ASC
-        "#;
-        let mut stmt = self.conn.prepare(sql)?;
+        "#
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map([], |row| {
             Ok(SourceDiagnostics {
                 source: row.get(0)?,
@@ -1067,44 +1110,18 @@ impl Dashboard {
             String,
             std::collections::BTreeMap<String, HomeOverviewPlatformStats>,
         >::new();
-
-        let zone = self.zone(filter.timezone);
-        let sql_filter = filter.bucket_filter(None, &zone, self.schema_version())?;
-        let local_date = zone.local_date_expr("hour_start");
-        let sql = format!(
-            r#"
-            SELECT
-                {local_date},
-                CASE WHEN source = 'gemini' THEN 'antigravity' ELSE source END AS canonical_source,
-                COALESCE(SUM(event_count), 0),
-                COALESCE(SUM(total_tokens), 0)
-            FROM usage_bucket_30m
-            {}
-            GROUP BY 1, canonical_source
-            ORDER BY 1 ASC, 2 ASC
-        "#,
-            sql_filter.where_sql()
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(sql_filter.param_refs()), |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        })?;
-        for row in rows {
-            let (date, source, requests, tokens) = row?;
-            let stats = HomeOverviewPlatformStats {
-                sessions: 0,
-                requests,
-                tokens,
-            };
+        for (source, day) in self.source_days(filter)? {
             let total = by_platform.entry(source.clone()).or_default();
-            total.requests += requests;
-            total.tokens += tokens;
-            by_day.entry(date).or_default().insert(source, stats);
+            total.requests += day.requests;
+            total.tokens += day.tokens;
+            by_day.entry(day.date).or_default().insert(
+                source,
+                HomeOverviewPlatformStats {
+                    sessions: 0,
+                    requests: day.requests,
+                    tokens: day.tokens,
+                },
+            );
         }
         let series = by_day
             .into_iter()
@@ -1135,6 +1152,80 @@ impl Dashboard {
         })
     }
 
+    /// Daily series of every source with records, most requests first (ties by id).
+    ///
+    /// Stored aliases are folded into their canonical source, so a source appears
+    /// once and its days add up to its total.
+    pub fn source_daily_series(
+        &self,
+        filter: &QueryFilter,
+    ) -> Result<Vec<SourceDailySeries>, UsageError> {
+        self.ensure_feature_for_filter(FeatureKey::HomeOverview, filter)?;
+        let mut by_source = std::collections::BTreeMap::<
+            String,
+            std::collections::BTreeMap<String, SourceDay>,
+        >::new();
+        for (source, day) in self.source_days(filter)? {
+            let entry = by_source
+                .entry(canonical_source_key(&source))
+                .or_default()
+                .entry(day.date.clone())
+                .or_insert_with(|| SourceDay {
+                    date: day.date.clone(),
+                    ..SourceDay::default()
+                });
+            entry.requests += day.requests;
+            entry.tokens += day.tokens;
+        }
+        let mut series = by_source
+            .into_iter()
+            .map(|(source, days)| SourceDailySeries {
+                source,
+                requests: days.values().map(|day| day.requests).sum(),
+                tokens: days.values().map(|day| day.tokens).sum(),
+                days: days.into_values().collect(),
+            })
+            .filter(|source| source.requests > 0 || source.tokens > 0)
+            .collect::<Vec<_>>();
+        // 稳定排序：请求数相同时保留 id 顺序。
+        series.sort_by_key(|source| std::cmp::Reverse(source.requests));
+        Ok(series)
+    }
+
+    /// 按 (本地日, 归并后的来源) 分组的读数，日期升序；首页投影与来源序列共用。
+    fn source_days(&self, filter: &QueryFilter) -> Result<Vec<(String, SourceDay)>, UsageError> {
+        let zone = self.zone(filter.timezone);
+        let sql_filter = filter.bucket_filter(None, &zone, self.schema_version())?;
+        let local_date = zone.local_date_expr("hour_start");
+        let source = merged_antigravity_sql("source");
+        let sql = format!(
+            r#"
+            SELECT
+                {local_date},
+                {source} AS canonical_source,
+                COALESCE(SUM(event_count), 0),
+                COALESCE(SUM(total_tokens), 0)
+            FROM usage_bucket_30m
+            {}
+            GROUP BY 1, canonical_source
+            ORDER BY 1 ASC, 2 ASC
+        "#,
+            sql_filter.where_sql()
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(sql_filter.param_refs()), |row| {
+            Ok((
+                row.get(1)?,
+                SourceDay {
+                    date: row.get(0)?,
+                    requests: row.get(2)?,
+                    tokens: row.get(3)?,
+                },
+            ))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     /// Home Insights snapshot as of the local date `as_of`.
     ///
     /// Runs one coarse time query plus the model and project rankings over
@@ -1150,7 +1241,7 @@ impl Dashboard {
         let schema_version = self.schema_version();
 
         // Q1：按 (桶, 存储来源) 粗分组，本地日/小时/周在 Rust 侧换算；
-        // 来源键在 Rust 侧归一（gemini→antigravity、omp→pi，未知来源保留原值）。
+        // 来源键在 Rust 侧归一（antigravity_app→antigravity、omp→pi，未知来源保留原值）。
         let time_filter = filter.bucket_filter(None, &zone, schema_version)?;
         let time_sql = format!(
             r#"
@@ -1519,20 +1610,23 @@ mod tests {
             ..QueryFilter::default()
         };
         let zone = ResolvedZone::utc();
-        assert_eq!(
-            filter
-                .bucket_filter(None, &zone, 10)
-                .expect("legacy Antigravity filter should build")
-                .params,
-            vec![Value::Text("gemini".to_string())]
-        );
-        assert_eq!(
-            filter
-                .bucket_filter(None, &zone, 13)
-                .expect("current Antigravity filter should build")
-                .params,
-            vec![Value::Text("antigravity".to_string())]
-        );
+        let gemini = Value::Text("gemini".to_string());
+        for (schema_version, reads_gemini) in [(10, true), (13, false)] {
+            let built = filter
+                .bucket_filter(None, &zone, schema_version)
+                .expect("Antigravity filter should build");
+            assert_eq!(
+                built.params.contains(&gemini),
+                reads_gemini,
+                "schema {schema_version}"
+            );
+            assert!(
+                built
+                    .params
+                    .contains(&Value::Text("antigravity".to_string())),
+                "schema {schema_version}"
+            );
+        }
     }
 
     #[test]
@@ -1630,6 +1724,30 @@ mod tests {
         drop(conn);
 
         Dashboard::open(AppPaths::from_root(root)).expect("dashboard should open test db")
+    }
+
+    #[test]
+    fn report_range_bounds_follow_the_zone_across_a_clock_change() {
+        let temp = tempfile::tempdir().expect("fixture directory");
+        let mut dashboard = create_provider_fixture(temp.path());
+        dashboard.local_zone = ResolvedZone::Iana(chrono_tz::America::New_York);
+        // 2026-03-08 纽约进入夏令时：起点按 -05:00，终点按 -04:00。
+        let since = NaiveDate::from_ymd_opt(2026, 3, 7).expect("fixture date");
+        let until = NaiveDate::from_ymd_opt(2026, 3, 8).expect("fixture date");
+        let bounds = |timezone| {
+            dashboard
+                .report_range_utc(timezone, since, until)
+                .expect("report range")
+        };
+        let at = |value: &str| value.parse().expect("fixture instant");
+        assert_eq!(
+            bounds(ReportTimezone::Local),
+            (at("2026-03-07T05:00:00Z"), at("2026-03-09T04:00:00Z"))
+        );
+        assert_eq!(
+            bounds(ReportTimezone::Utc),
+            (at("2026-03-07T00:00:00Z"), at("2026-03-09T00:00:00Z"))
+        );
     }
 
     #[test]
@@ -2100,6 +2218,376 @@ mod tests {
         }
     }
 
+    /// 三种 Antigravity 来源分散在三天，另有 Codex 与一个形近的未知来源。
+    /// Antigravity 合计 10 次请求、100 Token；单看任一来源都少于 Codex 的 7 次。
+    fn create_antigravity_fixture(root: &std::path::Path) -> Dashboard {
+        use crate::fixtures::{SeedBucket, SeedEvent, seed_bucket, seed_event};
+        let paths = crate::fixtures::create_projection_db(root);
+        let conn = Connection::open(&paths.db_path).expect("fixture db should open");
+        for (index, (source, date, requests)) in [
+            ("antigravity", "2026-07-01", 2),
+            ("antigravity_ide", "2026-07-01", 3),
+            ("antigravity_app", "2026-07-02", 4),
+            ("codex", "2026-07-02", 7),
+            ("antigravity_beta", "2026-07-02", 1),
+            ("antigravity_app", "2026-07-03", 1),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            seed_bucket(
+                &conn,
+                &SeedBucket {
+                    source: source.into(),
+                    hour_start: format!("{date}T12:00:00Z"),
+                    event_count: requests,
+                    total_tokens: requests * 10,
+                    cost_with_cache_usd: requests as f64,
+                    ..Default::default()
+                },
+            );
+            seed_event(
+                &conn,
+                &SeedEvent {
+                    event_key: format!("ev-{index}"),
+                    source: source.into(),
+                    event_at: format!("{date}T12:00:00Z"),
+                    ..Default::default()
+                },
+            );
+        }
+        drop(conn);
+        Dashboard::open(paths).expect("dashboard should open fixture db")
+    }
+
+    fn utc_filter(source: Option<SourceKind>) -> QueryFilter {
+        QueryFilter {
+            source,
+            timezone: ReportTimezone::Utc,
+            ..QueryFilter::default()
+        }
+    }
+
+    #[test]
+    fn home_overview_counts_every_antigravity_source_in_totals_and_daily_series() {
+        let temp = tempfile::TempDir::new().expect("temp dir should be created");
+        let payload = create_antigravity_fixture(temp.path())
+            .home_overview(&utc_filter(None))
+            .expect("home overview should query");
+
+        let antigravity = &payload.by_platform["antigravity"];
+        assert_eq!((antigravity.requests, antigravity.tokens), (10, 100));
+        assert_eq!(
+            payload
+                .series
+                .iter()
+                .map(|day| (
+                    day.date.as_str(),
+                    day.antigravity.requests,
+                    day.antigravity.tokens
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("2026-07-01", 5, 50),
+                ("2026-07-02", 4, 40),
+                ("2026-07-03", 1, 10),
+            ]
+        );
+        assert!(!payload.by_platform.contains_key("antigravity_ide"));
+        assert!(!payload.by_platform.contains_key("antigravity_app"));
+        assert_eq!(payload.by_platform["antigravity_beta"].requests, 1);
+        assert_eq!(payload.summary.platforms, 3);
+        assert_eq!(payload.summary.total_requests, 18);
+    }
+
+    /// `(来源, 总请求, [(日期, 请求)])`，便于与手算表逐项对照。
+    type DailyRequests<'a> = (&'a str, i64, Vec<(&'a str, i64)>);
+
+    fn daily_requests(series: &[SourceDailySeries]) -> Vec<DailyRequests<'_>> {
+        series
+            .iter()
+            .map(|source| {
+                (
+                    source.source.as_str(),
+                    source.requests,
+                    source
+                        .days
+                        .iter()
+                        .map(|day| (day.date.as_str(), day.requests))
+                        .collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn source_daily_series_covers_every_recorded_source_and_sums_to_its_total() {
+        use crate::fixtures::{SeedBucket, seed_bucket};
+        let temp = tempfile::TempDir::new().expect("temp dir should be created");
+        let paths = crate::fixtures::create_projection_db(temp.path());
+        let conn = Connection::open(&paths.db_path).expect("fixture db should open");
+        // 8 个归并后的来源：Codex 是 Claude 的 50 倍；Grok 最少；Pi 只有一天有记录。
+        for (source, date, requests) in [
+            ("codex", "2026-07-01", 100),
+            ("codex", "2026-07-03", 400),
+            ("claude", "2026-07-01", 4),
+            ("claude", "2026-07-02", 6),
+            ("antigravity", "2026-07-01", 2),
+            ("antigravity_ide", "2026-07-01", 3),
+            ("antigravity_app", "2026-07-02", 4),
+            ("opencode", "2026-07-02", 8),
+            ("kimi_code", "2026-07-03", 7),
+            ("omp", "2026-07-02", 5),
+            ("pi", "2026-07-02", 1),
+            ("grok", "2026-07-03", 1),
+            ("mystery", "2026-07-01", 2),
+            ("zcode", "2026-07-01", 0),
+        ] {
+            seed_bucket(
+                &conn,
+                &SeedBucket {
+                    source: source.into(),
+                    hour_start: format!("{date}T12:00:00Z"),
+                    event_count: requests,
+                    total_tokens: requests * 10,
+                    ..Default::default()
+                },
+            );
+        }
+        drop(conn);
+        let dashboard = Dashboard::open(paths).expect("dashboard should open fixture db");
+        let series = dashboard
+            .source_daily_series(&utc_filter(None))
+            .expect("daily series should query");
+
+        assert_eq!(
+            daily_requests(&series),
+            vec![
+                ("codex", 500, vec![("2026-07-01", 100), ("2026-07-03", 400)]),
+                ("claude", 10, vec![("2026-07-01", 4), ("2026-07-02", 6)]),
+                ("antigravity", 9, vec![("2026-07-01", 5), ("2026-07-02", 4)]),
+                ("opencode", 8, vec![("2026-07-02", 8)]),
+                ("kimi_code", 7, vec![("2026-07-03", 7)]),
+                ("pi", 6, vec![("2026-07-02", 6)]),
+                ("mystery", 2, vec![("2026-07-01", 2)]),
+                ("grok", 1, vec![("2026-07-03", 1)]),
+            ]
+        );
+        for source in &series {
+            assert_eq!(source.tokens, source.requests * 10, "{}", source.source);
+            assert_eq!(
+                source.days.iter().map(|day| day.tokens).sum::<i64>(),
+                source.tokens,
+                "{}",
+                source.source
+            );
+        }
+        // 与原有首页投影同源：合计一致，四字段结构照旧。
+        let home = dashboard
+            .home_overview(&utc_filter(None))
+            .expect("home overview should query");
+        assert_eq!(
+            series.iter().map(|source| source.requests).sum::<i64>(),
+            home.summary.total_requests
+        );
+        assert_eq!(home.by_platform["grok"].requests, 1);
+
+        // 日期与来源筛选照常生效。
+        let day = NaiveDate::from_ymd_opt(2026, 7, 2);
+        let scoped = dashboard
+            .source_daily_series(&QueryFilter {
+                since: day,
+                until: day,
+                ..utc_filter(Some(SourceKind::Antigravity))
+            })
+            .expect("scoped daily series should query");
+        assert_eq!(
+            daily_requests(&scoped),
+            vec![("antigravity", 4, vec![("2026-07-02", 4)])]
+        );
+    }
+
+    #[test]
+    fn source_daily_series_is_empty_without_records() {
+        let temp = tempfile::TempDir::new().expect("temp dir should be created");
+        let paths = crate::fixtures::create_projection_db(temp.path());
+        let dashboard = Dashboard::open(paths).expect("dashboard should open fixture db");
+        assert_eq!(
+            dashboard
+                .source_daily_series(&utc_filter(None))
+                .expect("daily series should query"),
+            Vec::new()
+        );
+    }
+
+    #[test]
+    fn source_ranking_has_one_antigravity_row_ordered_by_its_merged_total() {
+        let temp = tempfile::TempDir::new().expect("temp dir should be created");
+        let dashboard = create_antigravity_fixture(temp.path());
+        for filter in [utc_filter(None), utc_filter(None).for_usage_page()] {
+            let rows = dashboard
+                .scoped_source_breakdown(&filter)
+                .expect("source ranking should query");
+            assert_eq!(
+                rows.iter()
+                    .map(|row| (
+                        row.source.as_str(),
+                        row.event_count,
+                        row.total_tokens,
+                        row.active_days
+                    ))
+                    .collect::<Vec<_>>(),
+                vec![
+                    ("antigravity", 10, 100, 3),
+                    ("codex", 7, 70, 1),
+                    ("antigravity_beta", 1, 10, 1),
+                ],
+                "{:?}",
+                filter.source_projection
+            );
+            // 来源数与排行行数一致：三种 Antigravity 来源只算一个。
+            assert_eq!(
+                dashboard
+                    .overview(&filter)
+                    .expect("overview should query")
+                    .source_count,
+                3,
+                "{:?}",
+                filter.source_projection
+            );
+        }
+
+        let insights = dashboard
+            .insights(
+                &utc_filter(None),
+                NaiveDate::from_ymd_opt(2026, 7, 3).expect("fixture date"),
+            )
+            .expect("insights should query");
+        assert_eq!(
+            insights
+                .sources
+                .iter()
+                .map(|row| (row.source.as_str(), row.requests))
+                .collect::<Vec<_>>(),
+            vec![("antigravity", 10), ("codex", 7), ("antigravity_beta", 1)]
+        );
+    }
+
+    #[test]
+    fn antigravity_filter_covers_every_stored_source_in_all_projections() {
+        let temp = tempfile::TempDir::new().expect("temp dir should be created");
+        let dashboard = create_antigravity_fixture(temp.path());
+        let as_of = "2026-07-03T18:00:00Z".parse().expect("fixture instant");
+        for filter in [
+            utc_filter(Some(SourceKind::Antigravity)),
+            utc_filter(Some(SourceKind::Antigravity)).for_usage_page(),
+        ] {
+            let scope = filter.source_projection;
+            let overview = dashboard.overview(&filter).expect("overview");
+            assert_eq!(overview.total_events, 10, "{scope:?} overview");
+            assert_eq!(overview.source_count, 1, "{scope:?} overview");
+            let trends = dashboard.trends_daily(&filter).expect("trends");
+            assert_eq!(
+                trends
+                    .iter()
+                    .map(|day| day.request_count)
+                    .collect::<Vec<_>>(),
+                vec![5, 4, 1],
+                "{scope:?} daily"
+            );
+            let period = dashboard
+                .usage_period_summary(&filter)
+                .expect("period summary")
+                .expect("period has usage");
+            assert_eq!(
+                (period.requests, period.tokens, period.active_days),
+                (10, 100, 3),
+                "{scope:?} period"
+            );
+            assert_eq!(
+                dashboard.recorded_cost(&filter).expect("recorded cost"),
+                RecordedCost::Known(10.0),
+                "{scope:?} cost"
+            );
+            let models = dashboard.model_breakdown(&filter).expect("models");
+            assert_eq!(models[0].event_count, 10, "{scope:?} models");
+            let providers = dashboard.provider_breakdown(&filter).expect("providers");
+            assert_eq!(providers[0].request_count, 10, "{scope:?} providers");
+            let projects = dashboard.project_breakdown(&filter).expect("projects");
+            assert_eq!(projects[0].event_count, 10, "{scope:?} projects");
+            let heatmap = dashboard.heatmap_at(&filter, 3, as_of).expect("heatmap");
+            assert_eq!(
+                heatmap
+                    .iter()
+                    .map(|day| day.event_count)
+                    .collect::<Vec<_>>(),
+                vec![5, 4, 1],
+                "{scope:?} heatmap"
+            );
+            let home = dashboard.home_overview(&filter).expect("home overview");
+            assert_eq!(home.summary.total_requests, 10, "{scope:?} home");
+            let insights = dashboard
+                .insights(
+                    &filter,
+                    NaiveDate::from_ymd_opt(2026, 7, 3).expect("fixture date"),
+                )
+                .expect("insights");
+            assert_eq!(insights.requests, 10, "{scope:?} insights");
+
+            // 分页跨越归并后的来源：四条记录都以 Antigravity 展示。
+            let mut query = LogsQuery {
+                filter,
+                page_size: 3,
+                cursor: None,
+                include_total: true,
+                include_raw_json: false,
+            };
+            let first = dashboard.logs(&query).expect("records");
+            assert_eq!(first.total, Some(4), "{scope:?} records");
+            query.cursor = first.next_cursor.clone();
+            let second = dashboard.logs(&query).expect("next records");
+            let records = [first.records, second.records].concat();
+            assert_eq!(records.len(), 4, "{scope:?} records");
+            assert!(
+                records
+                    .iter()
+                    .all(|row| row.platform == "antigravity" && row.source_id == "antigravity"),
+                "{scope:?} records"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_gemini_rows_keep_their_totals_and_filter_results() {
+        let temp = tempfile::TempDir::new().expect("temp dir should be created");
+        let paths = crate::fixtures::create_projection_db(temp.path());
+        let conn = Connection::open(&paths.db_path).expect("fixture db should open");
+        for (source, event_count) in [("gemini", 6), ("codex", 9)] {
+            crate::fixtures::seed_bucket(
+                &conn,
+                &crate::fixtures::SeedBucket {
+                    source: source.into(),
+                    event_count,
+                    ..Default::default()
+                },
+            );
+        }
+        drop(conn);
+        crate::fixtures::set_schema_version(&paths, 12);
+        let dashboard = Dashboard::open(paths).expect("legacy schema should open");
+
+        let home = dashboard
+            .home_overview(&utc_filter(None))
+            .expect("home overview should query");
+        assert_eq!(home.by_platform["antigravity"].requests, 6);
+        assert_eq!(home.series[0].antigravity.requests, 6);
+        assert!(!home.by_platform.contains_key("gemini"));
+        let filtered = dashboard
+            .overview(&utc_filter(Some(SourceKind::Antigravity)))
+            .expect("overview should query");
+        assert_eq!(filtered.total_events, 6);
+    }
+
     #[test]
     fn source_breakdown_respects_date_range_and_ignores_source_filter() {
         let temp = tempfile::TempDir::new().expect("temp dir should be created");
@@ -2296,8 +2784,10 @@ mod tests {
             );
             INSERT INTO source_file VALUES
               ('claude', 'live'), ('claude', 'live'), ('claude', 'missing'),
-              ('gemini', 'live'), ('gemini', 'deleted_by_user');
+              ('gemini', 'live'), ('gemini', 'deleted_by_user'),
+              ('antigravity_ide', 'live'), ('antigravity_app', 'missing');
             INSERT INTO source_sync_status VALUES
+              ('antigravity_app', '2026-07-02T00:00:00Z', NULL),
               ('claude', '2026-07-01T00:00:00Z', '2026-06-30T00:00:00Z');
             "#,
         )
@@ -2311,9 +2801,14 @@ mod tests {
         assert_eq!(payload.by_source.len(), 2);
         let antigravity = &payload.by_source[0];
         assert_eq!(antigravity.source, "antigravity");
-        assert_eq!(antigravity.live_files, 1);
+        assert_eq!(antigravity.live_files, 2);
+        assert_eq!(antigravity.missing_files, 1);
         assert_eq!(antigravity.deleted_files, 1);
-        assert_eq!(antigravity.recent_completed_at, None);
+        assert_eq!(
+            antigravity.recent_completed_at.as_deref(),
+            Some("2026-07-02T00:00:00Z")
+        );
+        assert_eq!(antigravity.history_completed_at, None);
         let claude = &payload.by_source[1];
         assert_eq!(claude.source, "claude");
         assert_eq!(claude.live_files, 2);

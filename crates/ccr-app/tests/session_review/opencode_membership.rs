@@ -46,14 +46,12 @@ fn removed_member_stays_missing_without_reopening_until_original_database_return
     let original_fingerprint = registry.quick_fingerprint(&source).unwrap();
     let member = || member_b(&pool);
     let observer = pool.get().unwrap();
-    let version = || {
-        observer
-            .query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0))
-            .unwrap()
-    };
+    log_archive_writes(&observer);
+    let writes = || archive_writes(&observer);
     assert_eq!(scan().total.upserted, 2);
     let id = member().archive_id;
-    let initial = version();
+    let initial = writes();
+    assert!(initial > 0);
     fs::rename(&path, &original).unwrap();
     fs::copy(&original, &path).unwrap();
     let db = rusqlite::Connection::open(&path).unwrap();
@@ -64,7 +62,7 @@ fn removed_member_stays_missing_without_reopening_until_original_database_return
     assert_eq!(removed.missing, 1);
     assert_eq!((removed.total.discovered, removed.total.errors), (1, 0));
     assert_eq!(member().source_state.as_str(), "missing");
-    let committed = version();
+    let committed = writes();
     assert_ne!(committed, initial);
     let steady = scan();
     // 回滚日志模式下独占锁会阻止成员列表查询，但不阻止文件属性检查。
@@ -75,7 +73,7 @@ fn removed_member_stays_missing_without_reopening_until_original_database_return
     drop(db);
     assert_one_cached(steady);
     assert_one_cached(locked);
-    assert_eq!(version(), committed);
+    assert_eq!(writes(), committed);
     assert_eq!(member().source_state.as_str(), "missing");
 
     fs::remove_file(&path).unwrap();

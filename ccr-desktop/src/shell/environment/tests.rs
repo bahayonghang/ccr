@@ -34,7 +34,15 @@ async fn ssh_activity_sidebar_platform_tabs_and_missing_cli_install_link_reach_r
             window.try_find(id.clone()).is_some()
         });
         cx.update_window(handle, |_, window, _| {
-            assert!(window.try_find("overview-kpis").is_none())
+            // SSH 概览没有本机读数，也没有本机数据状态和它的处理入口。
+            for id in [
+                "overview-kpis",
+                "overview-last-sync",
+                "overview-sync-usage",
+                "overview-open-install",
+            ] {
+                assert!(window.try_find(id).is_none(), "SSH shows {id}");
+            }
         })
         .unwrap();
     }
@@ -2062,9 +2070,15 @@ async fn long_host_name_keeps_status_visible_at_the_supported_minimum_width(
         let control = window.find("environment-switcher").bounds();
         let name = window.find("environment-current-name").bounds();
         let state = window.find("environment-current-state").bounds();
-        assert!(name.right() <= state.left());
-        assert!(state.right() <= control.right());
-        assert!(state.bottom() <= window.find("shell-status").bounds().bottom());
+        // 名称占一行并省略，状态在下一行完整显示，都不超出按钮。
+        assert!(name.bottom() <= state.top());
+        assert!(name.size.height < px(24.), "name wrapped: {name:?}");
+        for line in [name, state] {
+            assert!(line.left() >= control.left() && line.right() <= control.right());
+        }
+        assert!(state.bottom() <= control.bottom());
+        assert!(control.right() <= window.find("shell-sidebar").bounds().right());
+        assert!(control.bottom() <= window.find("shell-environment").bounds().bottom());
         assert_eq!(
             window.find("environment-current-state").label(),
             Some("Host key approval required")
@@ -2193,14 +2207,13 @@ async fn keyboard_menu_selects_hosts_esc_restores_trigger_and_outside_or_navigat
     cx.update_window(handle, |_, window, cx| {
         window.click("nav-dashboard", cx);
         for _ in 0..3 {
-            if window.find("shell-status").focused() == Some(true) {
+            if window.find("environment-switcher").focused() == Some(true) {
                 break;
             }
             window.press("f6", cx);
         }
-        assert_eq!(window.find("shell-status").focused(), Some(true));
-        window.press("tab", cx);
         assert_eq!(window.find("environment-switcher").focused(), Some(true));
+        assert_eq!(window.find("environment-switcher").expanded(), Some(false));
         window.press("enter", cx);
         window.simulate_next_frame(cx);
         window.render_frame(cx);
@@ -2208,7 +2221,8 @@ async fn keyboard_menu_selects_hosts_esc_restores_trigger_and_outside_or_navigat
             window.find("environment-menu").role(),
             Some(gpui_kit::Role::Menu)
         );
-        // 菜单从状态栏上沿向上展开，不覆盖状态栏里的触发控件（原生复检 D2 同类检查）。
+        // 菜单从侧栏底部的切换按钮上沿向上展开，不覆盖按钮（原生复检 D2 同类检查）。
+        assert_eq!(window.find("environment-switcher").expanded(), Some(true));
         let switcher = window.find("environment-switcher").bounds();
         let menu = window.find("environment-menu").bounds();
         assert!(
@@ -2487,7 +2501,7 @@ async fn ssh_resource_and_mcp_tabs_reach_current_environment_controls(cx: &mut T
 }
 
 #[gpui_kit::test]
-async fn cached_status_bar_updates_when_switching_between_local_and_ssh_environments(
+async fn cached_sidebar_updates_when_switching_between_local_and_ssh_environments(
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
@@ -2496,7 +2510,7 @@ async fn cached_status_bar_updates_when_switching_between_local_and_ssh_environm
     let (handle, shell) = fixture.open(cx);
     ready(cx, handle, &shell).await;
 
-    // 预热非刷新绘制缓存，再通过真实 SSH 环境切换验证 notify_chrome 主动失效状态栏与侧栏缓存。
+    // 预热非刷新绘制缓存，再通过真实 SSH 环境切换验证 notify_chrome 主动失效侧栏缓存。
     let before = cx
         .update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -2521,10 +2535,6 @@ async fn cached_status_bar_updates_when_switching_between_local_and_ssh_environm
     let after_connecting = cx
         .update_window(handle, |_, _, cx| shell.read(cx).chrome_render_counts(cx))
         .unwrap();
-    assert!(
-        after_connecting.status > before.status,
-        "status bar cache did not invalidate on SSH switch without window.refresh()"
-    );
     assert!(
         after_connecting.sidebar > before.sidebar,
         "sidebar cache did not invalidate on SSH switch without window.refresh()"
@@ -2555,10 +2565,6 @@ async fn cached_status_bar_updates_when_switching_between_local_and_ssh_environm
         })
         .unwrap();
     assert!(
-        after_local.status > before_local.status,
-        "status bar cache did not invalidate when returning to Local without window.refresh()"
-    );
-    assert!(
         after_local.sidebar > before_local.sidebar,
         "sidebar cache did not invalidate when returning to Local without window.refresh()"
     );
@@ -2573,6 +2579,138 @@ async fn cached_status_bar_updates_when_switching_between_local_and_ssh_environm
                 == Some("Ready".to_string())
     });
 
+    fixture
+        .runtime
+        .shutdown_after(fixture.services.disconnect_ssh());
+}
+
+#[gpui_kit::test]
+async fn usage_notice_follows_the_local_environment_only(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let mut fixture = Fixture::new(true).await;
+    fixture.preferences(false);
+    let usage_root = fixture.root.path().join("llmusage");
+    let paths = ccr_usage::fixtures::create_projection_db(&usage_root);
+    let conn = rusqlite::Connection::open(&paths.db_path).unwrap();
+    let old = (chrono::Utc::now() - chrono::Duration::days(2)).to_rfc3339();
+    ccr_usage::fixtures::seed_run(&conn, "sync", "success", &old, Some(&old));
+    fixture.services =
+        fixture
+            .services
+            .clone()
+            .with_insights_paths(crate::runtime::insights::InsightsPaths {
+                usage_root,
+                archive_db: fixture.root.path().join("missing-archive"),
+                provider_home: fixture.root.path().join("home"),
+            });
+    let (handle, shell) = fixture.open(cx);
+    ready(cx, handle, &shell).await;
+    let notice = "sidebar-usage-notice";
+    wait_resource_ui(cx, handle, |window, _| window.try_find(notice).is_some());
+    selected(cx, handle, &fixture.host).await;
+    wait_resource_ui(cx, handle, |window, cx| {
+        let connected = shell.read(cx).active_environment.state == ConnectionState::Connected
+            && shell.read(cx).active_environment.is_ssh();
+        // 切到主机后立刻撤下本机提示，不等连接完成。
+        if shell.read(cx).active_environment.is_ssh() {
+            assert!(
+                window.try_find(notice).is_none(),
+                "SSH shows the local notice"
+            );
+        }
+        connected
+    });
+    // SSH 概览的重新读取与页面切换也不会带回本机提示。
+    cx.update_window(handle, |_, window, cx| {
+        window.click("nav-usage", cx);
+        window.click("nav-dashboard", cx);
+    })
+    .unwrap();
+    wait_resource_ui(cx, handle, |window, _| {
+        window.try_find("ssh-overview-source").is_some()
+    });
+    cx.update_window(handle, |_, window, cx| {
+        assert!(window.try_find(notice).is_none());
+        window.click("environment-switcher", cx);
+        window.click("environment-local", cx);
+    })
+    .unwrap();
+    wait_resource_ui(cx, handle, |window, _| window.try_find(notice).is_some());
+    // 菜单打开时提示消失，切换按钮下移，菜单跟着重新定位，仍不盖住按钮。
+    let now = chrono::Utc::now().to_rfc3339();
+    ccr_usage::fixtures::seed_run(&conn, "sync", "success", &now, Some(&now));
+    cx.update_window(handle, |_, window, cx| {
+        window.click("environment-switcher", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    // 提示变化只通知侧栏；外壳要靠按钮位置变化才知道该重排菜单。
+    let relayouts = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = relayouts.clone();
+    let _observer = cx.update(|cx| cx.observe(&shell, move |_, _| seen.set(seen.get() + 1)));
+    shell.update(cx, |shell, cx| shell.refresh_usage_notice(cx));
+    wait_resource_ui(cx, handle, |window, _| window.try_find(notice).is_none());
+    wait_resource_ui(cx, handle, |window, _| {
+        let trigger = window.find("environment-switcher").bounds();
+        let menu = window.find("environment-menu").bounds();
+        trigger.top() - menu.bottom() == px(4.)
+    });
+    assert!(relayouts.get() > 0, "the open menu was not laid out again");
+    fixture
+        .runtime
+        .shutdown_after(fixture.services.disconnect_ssh());
+}
+
+#[gpui_kit::test]
+async fn a_long_host_list_scrolls_inside_the_window(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new(false).await;
+    for index in 0..20 {
+        assert!(matches!(
+            action(
+                &fixture.services,
+                EnvironmentId::Local("host-management".into()),
+                SshAction::SaveHost(HostInput {
+                    name: format!("Build fixture {index}"),
+                    host: format!("build-{index}.fixture.invalid"),
+                    user: "fixture".into(),
+                    port: 22,
+                    remote_home: "/home/fixture".into(),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .as_ref(),
+            Completion::Success(SshResult::HostSaved(_))
+        ));
+    }
+    fixture.preferences(false);
+    let (handle, shell) = fixture.open(cx);
+
+    cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
+        shell.read(cx).remote.read(cx).hosts().len() == 21
+    })
+    .await;
+    cx.update_window(handle, |_, window, cx| {
+        for (width, height) in [(960., 640.), (1280., 800.)] {
+            window.resize(size(px(width), px(height)));
+            window.render_frame(cx);
+            window.click("environment-switcher", cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            let menu = window.find("environment-menu").bounds();
+            let trigger = window.find("environment-switcher").bounds();
+            assert_eq!(menu.size.height, px(360.), "{width}x{height}");
+            assert!(menu.top() >= px(8.) && menu.right() <= px(width - 8.));
+            assert_eq!(trigger.top() - menu.bottom(), px(4.));
+            // 键盘能走到被裁掉的最后一项。
+            window.press("end", cx);
+            assert_eq!(window.find("environment-manage").focused(), Some(true));
+            window.press("escape", cx);
+        }
+        window.remove_window();
+    })
+    .unwrap();
     fixture
         .runtime
         .shutdown_after(fixture.services.disconnect_ssh());

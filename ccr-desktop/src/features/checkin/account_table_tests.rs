@@ -119,7 +119,7 @@ fn many_accounts_allow_keyboard_selection_and_return_to_scrolled_duplicate(
     let h = open_size(cx, &owner, root.path(), 960., 640.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     enter_accounts(cx, h);
@@ -595,7 +595,7 @@ fn account_table_displays_dialect_and_status_source_across_viewports(cx: &mut Te
     let wide_h = open_size(cx, &owner, root.path(), 1280., 800.);
     cx.update_window(wide_h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     enter_accounts(cx, wide_h);
@@ -628,7 +628,7 @@ fn account_table_displays_dialect_and_status_source_across_viewports(cx: &mut Te
     );
     cx.update_window(narrow_h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     enter_accounts(cx, narrow_h);

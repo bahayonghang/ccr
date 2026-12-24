@@ -173,6 +173,7 @@ fn inject(
         },
         statuses,
         archive_present: true,
+        index: None,
         indexed: true,
     }));
 }
@@ -681,7 +682,7 @@ async fn narrow_windows_drill_in_and_return_to_the_list(cx: &mut TestAppContext)
     let (handle, view) = open_shell(cx, services, 960., 640.);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("nav-agent-sessions", cx);
+        crate::shell::open_destination(window, "nav-agent-sessions", cx);
     })
     .unwrap();
     let wanted = row.clone();
@@ -738,7 +739,7 @@ async fn narrow_windows_drill_in_and_return_to_the_list(cx: &mut TestAppContext)
         window.render_frame(cx);
         // 离页后，延迟的 drill-in 焦点回调不抢走侧栏焦点。
         window.click(row.clone(), cx);
-        window.click("nav-checkin", cx);
+        crate::shell::open_destination(window, "nav-checkin", cx);
         assert_eq!(window.find("nav-checkin").focused(), Some(true));
         window.simulate_next_frame(cx);
         window.render_frame(cx);

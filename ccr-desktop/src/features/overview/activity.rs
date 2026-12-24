@@ -1,22 +1,20 @@
-//! Activity panel (53-week request heat map) and the seven-day comparison.
+//! Activity panel (53-week request heat map).
 use super::{
-    Geometry, Node,
+    Node, READING_BLEED_X,
+    geometry::Geometry,
     hover_tooltip::HoverTooltipController,
-    model::{
-        HEAT_DAYS, HEAT_WEEKS, HeatCellModel, HeatModel, HeatReadingModel, WeekChangeKind,
-        WeekModel, WeekRowModel,
-    },
-    panel,
+    model::{HEAT_DAYS, HEAT_WEEKS, HeatCellModel, HeatModel, HeatReadingModel},
+    panel, reading_area,
 };
 use crate::{
     locales::{is_chinese, text},
-    shell::badge,
-    theme::{self, Tone},
+    shell::{badge, semantics::NamedText},
+    theme,
 };
 use gpui_kit::base::TestSupportExt;
-use gpui_kit::component::{ActiveTheme, Icon, IconName, ThemeMode};
+use gpui_kit::component::{ActiveTheme, IconName, ThemeMode};
 use gpui_kit::{
-    AnyElement, App, Bounds, Canvas, Corners, Div, InteractiveElement, IntoElement, ParentElement,
+    AnyElement, App, Bounds, Canvas, Corners, InteractiveElement, IntoElement, ParentElement,
     Pixels, Point, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, canvas,
     div, fill, point, px, relative, size,
 };
@@ -26,40 +24,6 @@ use std::sync::Arc;
 /// 网格最宽时的周列总宽；用作“滚到最新一周”的偏移，超出部分由布局钳制。
 pub(super) const HEAT_MAX_SCROLL: f32 =
     HEAT_WEEKS as f32 * (theme::HEATMAP_CELL_MAX + theme::HEATMAP_GAP);
-/// 网格右侧放得下摘要所需的宽度。
-const SUMMARY_MIN_WIDTH: f32 = 200.;
-const WEEK_VALUE_WIDTH: f32 = 56.;
-
-impl Geometry {
-    /// 阅读面板内宽：主列宽减去两侧 1px 边框与 16px 内边距。
-    pub(super) fn panel_inner(self) -> f32 {
-        self.main_w - 2. * (1. + theme::SECTION_GAP)
-    }
-
-    /// Heat-map cell size: as wide as the panel allows within the cell bounds.
-    pub(super) fn heat_cell(self) -> f32 {
-        let gaps = (HEAT_WEEKS - 1) as f32 * theme::HEATMAP_GAP;
-        ((self.panel_inner() - theme::HEATMAP_LABEL_WIDTH - gaps) / HEAT_WEEKS as f32)
-            .floor()
-            .clamp(theme::HEATMAP_CELL_MIN, theme::HEATMAP_CELL_MAX)
-    }
-
-    pub(super) fn heat_width(self) -> f32 {
-        theme::HEATMAP_LABEL_WIDTH
-            + HEAT_WEEKS as f32 * self.heat_cell()
-            + (HEAT_WEEKS - 1) as f32 * theme::HEATMAP_GAP
-    }
-
-    pub(super) fn summary_beside(self) -> bool {
-        self.heat_width() + SUMMARY_MIN_WIDTH <= self.panel_inner()
-    }
-
-    /// 取最小格仍放不下：网格在面板内横向滚动。
-    pub(super) fn heat_scrolls(self) -> bool {
-        self.heat_width() > self.panel_inner()
-    }
-}
-
 /// Activity panel. The caller builds it only once a report exists.
 pub(super) fn activity_panel(
     heat: Option<&HeatModel>,
@@ -68,21 +32,18 @@ pub(super) fn activity_panel(
     tooltip: &HoverTooltipController,
     cx: &App,
 ) -> Node {
-    let frame = panel("overview-activity", cx).flex_1();
+    let title = text(cx, "Activity", "活动");
+    let frame = panel("overview-activity", title, cx);
     match heat {
         Some(heat) => frame
             .child(badge::section_heading(
-                text(cx, "Activity", "活动"),
+                title,
                 Some(heat.scope_label.clone()),
                 cx,
             ))
             .child(activity_body(heat, geometry, scroll, tooltip, cx)),
         None => frame
-            .child(badge::section_heading(
-                text(cx, "Activity", "活动"),
-                None,
-                cx,
-            ))
+            .child(badge::section_heading(title, None, cx))
             .child(activity_unavailable(cx)),
     }
 }
@@ -94,14 +55,13 @@ fn activity_unavailable(cx: &App) -> Node {
         text(cx, "Activity unavailable", "活动不可用"),
         text(
             cx,
-            "The usage database could not answer the activity query. Check the llmusage version, then refresh.",
-            "用量库未能返回活动数据，请检查 llmusage 版本后刷新。",
+            "The usage database could not answer the activity query. Check the llmusage version, then reload.",
+            "用量库未能返回活动数据，请检查 llmusage 版本后重新读取。",
         ),
         None,
         cx,
     )
     .test_support()
-    .flex_1()
 }
 
 fn activity_body(
@@ -117,51 +77,34 @@ fn activity_body(
         return div()
             .id("overview-activity-empty")
             .test_support()
-            .role(Role::Label)
-            .aria_label(message)
+            .named_text(message)
             .text_color(cx.theme().muted_foreground)
             .child(message)
             .into_any_element();
     }
-    let beside = geometry.summary_beside();
     // 图例紧贴网格并与网格右缘对齐（同一列），不再沉到面板底部悬空。
-    let map = div()
+    let map = reading_area("overview-heat-plot", cx)
         .flex()
         .flex_col()
         .gap(px(theme::CONTROL_GAP))
         .child(heatmap(heat, geometry, scroll, tooltip, cx))
         .child(legend(geometry.heat_cell(), cx));
+    let map_width = geometry.heat_width() + 2. * READING_BLEED_X;
     let details = summary(&heat.readings, geometry, cx);
-    let block = div()
+    // 网格不横滚时列宽收到网格宽，让图例仍与网格右缘对齐。
+    let map = if geometry.heat_scrolls() {
+        map
+    } else {
+        map.flex_shrink_0().w(px(map_width))
+    };
+    div()
         .id("overview-activity-block")
         .test_support()
         .flex()
-        .gap(px(theme::SECTION_GAP));
-    let block = if beside {
-        block
-            .items_start()
-            .child(map.flex_shrink_0().w(px(geometry.heat_width())))
-            .child(details.flex_1())
-    } else {
-        // 网格不横滚时列宽收到网格宽，让图例仍与网格右缘对齐。
-        let map = if geometry.heat_scrolls() {
-            map.w_full()
-        } else {
-            map.flex_shrink_0()
-                .w(px(geometry.heat_width()))
-                .max_w_full()
-        };
-        block.flex_col().child(map).child(details.w_full())
-    };
-    // 面板为与右栏等高而吸收的余量均分在内容上下，而不是全部堆在底部形成死区。
-    div()
-        .id("overview-activity-body")
-        .test_support()
-        .flex_1()
-        .flex()
         .flex_col()
-        .justify_center()
-        .child(block)
+        .gap(px(theme::SECTION_GAP))
+        .child(map)
+        .child(details.w_full())
         .into_any_element()
 }
 
@@ -196,12 +139,18 @@ fn heatmap(
         .test_support()
         .flex_1()
         .min_w_0()
-        .flex()
-        .overflow_x_scroll()
-        // 竖向滚轮只滚整页，不顺带横移网格。
-        .restrict_scroll_to_axis()
-        .track_scroll(scroll)
-        .child(grid);
+        .flex();
+    // 放得下时不接滚动句柄：否则布局会把偏移钳制到 0，窗口再收窄时就丢了原来看到的那一周。
+    let weeks = if geometry.heat_scrolls() {
+        weeks
+            .overflow_x_scroll()
+            // 竖向滚轮只滚整页，不顺带横移网格。
+            .restrict_scroll_to_axis()
+            .track_scroll(scroll)
+    } else {
+        weeks
+    };
+    let weeks = weeks.child(grid);
     // 星期标签列在滚动区之外，横滚时始终可见。
     div()
         .id("overview-heatmap")
@@ -332,8 +281,7 @@ fn legend(cell: f32, cx: &App) -> Node {
     let mut row = div()
         .id("overview-heat-legend")
         .test_support()
-        .role(Role::Label)
-        .aria_label(text(
+        .named_text(text(
             cx,
             "Colour scale: fewer to more requests",
             "色阶：请求由少到多",
@@ -357,12 +305,8 @@ fn legend(cell: f32, cx: &App) -> Node {
 }
 
 fn summary(readings: &[HeatReadingModel], geometry: Geometry, cx: &App) -> Node {
-    // 网格右侧或很窄时 2×2，其余一行四格。
-    let share = if geometry.summary_beside() || geometry.heat_scrolls() {
-        0.5
-    } else {
-        0.25
-    };
+    // 很窄时 2×2，其余一行四格。
+    let share = if geometry.heat_scrolls() { 0.5 } else { 0.25 };
     let mut summary = div()
         .id("overview-activity-summary")
         .test_support()
@@ -380,9 +324,7 @@ fn summary_reading(reading: &HeatReadingModel, share: f32, cx: &App) -> Node {
     div()
         .id(reading.id)
         .test_support()
-        .role(Role::Label)
-        .aria_label(reading.description.clone())
-        .aria_value(reading.description.clone())
+        .named_text(reading.description.clone())
         .w(relative(share))
         .flex()
         .flex_col()
@@ -399,129 +341,4 @@ fn summary_reading(reading: &HeatReadingModel, share: f32, cx: &App) -> Node {
                 .font_weight(gpui_kit::FontWeight::MEDIUM)
                 .child(reading.value.clone()),
         )
-}
-
-/// Seven-day comparison. Sessions follow the honesty rule: an unknown count is
-/// named as unknown and never drawn as zero.
-pub(super) fn week_panel(week: Option<&WeekModel>, cx: &App) -> Node {
-    let frame = panel("overview-week", cx)
-        .flex_shrink_0()
-        .gap(px(theme::CONTROL_GAP))
-        .text_size(crate::theme::text_size(theme::META_SIZE))
-        .font_features(theme::tabular_figures())
-        .child(badge::section_heading(
-            text(cx, "7-day comparison", "近 7 日对比"),
-            None,
-            cx,
-        ));
-    let Some(week) = week else {
-        return frame.child(
-            div()
-                .id("overview-week-unavailable")
-                .test_support()
-                .text_color(cx.theme().muted_foreground)
-                .child(text(cx, "Comparison unavailable", "对比不可用")),
-        );
-    };
-    let mut table = div()
-        .id("overview-week-table")
-        .test_support()
-        .role(Role::Table)
-        .aria_label(text(cx, "7-day comparison", "近 7 日对比"))
-        .flex()
-        .flex_col()
-        .gap(px(theme::CONTROL_GAP))
-        .child(week_header(cx));
-    for row in &week.rows {
-        table = table.child(week_row(row, cx));
-    }
-    frame.child(table)
-}
-
-fn value_cell(content: impl IntoElement) -> Div {
-    div()
-        .flex_shrink_0()
-        .w(px(WEEK_VALUE_WIDTH))
-        .flex()
-        .items_center()
-        .justify_end()
-        .gap(px(2.))
-        .whitespace_nowrap()
-        .child(content)
-}
-
-fn week_header(cx: &App) -> Div {
-    div()
-        .flex()
-        .gap(px(4.))
-        .text_color(cx.theme().muted_foreground)
-        .child(div().flex_1().min_w_0())
-        .child(value_cell(text(cx, "Last 7", "近 7 日")))
-        .child(value_cell(text(cx, "Prior 7", "前 7 日")))
-        .child(value_cell(text(cx, "Change", "变化")))
-}
-
-fn week_row(row: &WeekRowModel, cx: &App) -> Node {
-    match row {
-        WeekRowModel::Numeric {
-            id,
-            label,
-            description,
-            current_text,
-            previous_text,
-            change_kind,
-            change_text,
-        } => div()
-            .id(*id)
-            .test_support()
-            .role(Role::Row)
-            .aria_label(description.clone())
-            .aria_value(description.clone())
-            .flex()
-            .items_center()
-            .gap(px(4.))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(*label),
-            )
-            .child(value_cell(current_text.clone()))
-            .child(value_cell(previous_text.clone()))
-            .child(change_cell(*change_kind, change_text.clone(), cx)),
-        WeekRowModel::State {
-            id,
-            label,
-            state,
-            description,
-        } => div()
-            .id(*id)
-            .test_support()
-            .role(Role::Row)
-            .aria_label(description.clone())
-            .aria_value(description.clone())
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(4.))
-            .child(div().text_color(cx.theme().muted_foreground).child(*label))
-            .child(
-                div()
-                    .text_color(cx.theme().secondary_foreground)
-                    .child(*state),
-            ),
-    }
-}
-
-// 变化方向只用形状表达，墨色保持中性，不用红绿暗示好坏。
-fn change_cell(kind: WeekChangeKind, text: SharedString, cx: &App) -> Div {
-    let ink = theme::tone_colors(Tone::Neutral, cx.theme().mode).ink;
-    let arrow = |name: IconName| Icon::new(name).size(px(theme::META_SIZE)).text_color(ink);
-    let cell = value_cell(div()).text_color(ink);
-    match kind {
-        WeekChangeKind::New | WeekChangeKind::Same => cell.child(text),
-        WeekChangeKind::Up => cell.child(arrow(IconName::ArrowUp)).child(text),
-        WeekChangeKind::Down => cell.child(arrow(IconName::ArrowDown)).child(text),
-    }
 }

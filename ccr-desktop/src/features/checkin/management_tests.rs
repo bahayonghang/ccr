@@ -195,7 +195,7 @@ fn provider_editor_applies_templates_and_restores_the_selected_row(cx: &mut Test
     let h = open_size(cx, &owner, root.path(), 960., 640.);
     cx.update_window(h, |_, w, cx| {
         w.render_frame(cx);
-        w.click("nav-checkin", cx);
+        crate::shell::open_destination(w, "nav-checkin", cx);
     })
     .unwrap();
     wait(cx, h, |w| w.try_find("catalog-summary").is_some());
@@ -452,7 +452,7 @@ async fn editing_an_account_removed_by_another_client_restores_the_account_list(
     let handle = open_size(cx, &owner, root.path(), 960., 640.);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
-        window.click("nav-checkin", cx);
+        crate::shell::open_destination(window, "nav-checkin", cx);
     })
     .unwrap();
     enter_accounts(cx, handle);

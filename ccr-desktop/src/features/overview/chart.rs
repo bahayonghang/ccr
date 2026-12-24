@@ -1,23 +1,28 @@
 //! Daily request chart, its legend and the virtualized exact-value table.
 use super::{
-    Node, OverviewView, heading,
-    hover_tooltip::HoverTooltipController,
-    model::{ChartDayModel, DailyChartModel, ExactRowModel, OverviewReadModel},
+    Node, OverviewView,
+    daily::{DailyChartModel, ExactRowModel, total_title},
+    geometry::{HeightRange, HeightSpan},
+    heading,
+    model::OverviewReadModel,
     panel,
+    plot::plot,
+    reading_area,
 };
-use crate::{locales::text, shell::semantics, theme};
+use crate::{
+    locales::{Language, text},
+    shell::semantics::{self, NamedText},
+    theme,
+};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{ActiveTheme, Selectable, button::Button};
 use gpui_kit::{
-    AnyElement, App, BorderStyle, Bounds, Context, Corners, Edges, FocusHandle, Global,
-    InteractiveElement, IntoElement, KeyBinding, ParentElement, Pixels, Point, ScrollStrategy,
-    SharedString, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, actions,
-    canvas, div, fill, point, prelude::FluentBuilder, px, quad, size, transparent_black,
-    uniform_list,
+    AnyElement, App, Context, FocusHandle, Global, InteractiveElement, IntoElement, KeyBinding,
+    ParentElement, Pixels, Point, ScrollStrategy, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, UniformListScrollHandle, Window, actions, div, prelude::FluentBuilder, px,
+    transparent_black, uniform_list,
 };
-use std::ops::Range;
-use std::rc::Rc;
-use std::sync::Arc;
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 actions!(overview_exact_table, [ExactNextRow, ExactPrevRow]);
 
@@ -107,134 +112,189 @@ impl OverviewView {
     }
 
     /// One focus handle per displayed exact-value row (days and folded quiet runs).
+    /// 内容更新后，同一日期的行沿用原来的焦点；聚焦的行不再存在时交给展开按钮。
     pub(super) fn sync_exact_focus(
         &mut self,
-        count: usize,
+        source: Option<Arc<[ExactRowModel]>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.exact_rows.truncate(count);
-        while self.exact_rows.len() < count {
-            let index = self.exact_rows.len();
-            let focus = cx.focus_handle().tab_stop(true);
-            let subscription = cx.on_focus(&focus, window, move |this, _, cx| {
-                // 先在虚拟列表内 reveal 当前行，再把表格视口 reveal 到外层页面滚动区中。
-                this.exact_scroll.scroll_to_item(index);
-                this.reveal_exact_table_in_page();
-                cx.notify();
+        let unchanged = match (&self.exact_source, &source) {
+            (Some(old), Some(new)) => Arc::ptr_eq(old, new),
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        let updated = self.exact_source.is_some() && source.is_some();
+        let mut old: HashMap<SharedString, (FocusHandle, Subscription)> = self
+            .exact_source
+            .take()
+            .iter()
+            .flat_map(|rows| rows.iter().map(|row| row.id().clone()))
+            .zip(self.exact_rows.drain(..))
+            .collect();
+        for row in source.iter().flat_map(|rows| rows.iter()) {
+            let kept = old.remove(row.id());
+            self.exact_rows
+                .push(kept.unwrap_or_else(|| Self::exact_row_focus(row.id().clone(), window, cx)));
+        }
+        self.exact_source = source;
+        if updated && let Some((gone, _)) = old.into_values().find(|row| row.0.is_focused(window)) {
+            let toggle = self.exact_toggle.clone();
+            // 绘制期间不改焦点；其间用户已经移走焦点时不抢回来。
+            window.defer(cx, move |window, cx| {
+                if gone.is_focused(window) {
+                    window.focus(&toggle, cx);
+                }
             });
-            self.exact_rows.push((focus, subscription));
         }
     }
 
-    /// The chart panel never stretches. Without a report it is the column's only
-    /// panel, so it takes the height difference with the rail.
+    fn exact_row_focus(
+        id: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (FocusHandle, Subscription) {
+        let focus = cx.focus_handle().tab_stop(true);
+        let subscription = cx.on_focus(&focus, window, move |this, _, cx| {
+            let rows = this.exact_source.iter().flat_map(|rows| rows.iter());
+            let Some(index) = rows.map(ExactRowModel::id).position(|row| *row == id) else {
+                return;
+            };
+            // 先在虚拟列表内 reveal 当前行，再把表格视口 reveal 到外层页面滚动区中。
+            this.exact_scroll.scroll_to_item(index);
+            this.reveal_exact_table_in_page();
+            cx.notify();
+        });
+        (focus, subscription)
+    }
+
+    /// The chart panel. Any extra panel height goes to the plot.
     pub(super) fn usage_panel(
         &self,
         model: Option<&OverviewReadModel>,
+        plot_height: HeightRange,
         cx: &mut Context<Self>,
     ) -> Node {
-        let frame = panel("overview-usage", cx).min_w_0();
-        let Some(model) = model else {
-            return frame
-                .flex_1()
-                .child(heading(text(cx, "Usage and cost", "用量与成本")))
-                .child(
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(if self.loading {
-                            text(cx, "Reading the selected period…", "正在读取所选时段…")
-                        } else {
-                            text(cx, "No report available", "暂无可用报告")
-                        }),
-                );
+        let title = match model {
+            Some(_) => text(cx, "Daily requests", "逐日请求"),
+            None => text(cx, "Usage and cost", "用量与成本"),
         };
-        frame.flex_shrink_0().child(self.chart(&model.chart, cx))
+        let frame = panel("overview-usage", title, cx).min_w_0();
+        let Some(model) = model else {
+            return frame.child(heading(title)).child(
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if self.loading {
+                        text(cx, "Reading the selected period…", "正在读取所选时段…")
+                    } else {
+                        text(cx, "No report available", "暂无可用报告")
+                    }),
+            );
+        };
+        frame.child(self.chart(title, &model.chart, plot_height, cx))
     }
 
-    fn chart(&self, chart: &DailyChartModel, cx: &mut Context<Self>) -> gpui_kit::Div {
+    fn chart(
+        &self,
+        title: &'static str,
+        chart: &DailyChartModel,
+        plot_height: HeightRange,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::Div {
         let mut title = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(theme::CONTROL_GAP))
-            .child(heading(text(cx, "Daily requests", "逐日请求")));
-        if let Some(since) = chart.since_label.as_ref() {
+            .child(heading(title));
+        if let Some(coverage) = chart.coverage.as_ref() {
             title = title.child(
                 div()
-                    .id("overview-chart-since")
+                    .id("overview-chart-coverage")
                     .test_support()
-                    .aria_label(since.clone())
+                    .named_text(coverage.clone())
                     .text_size(crate::theme::text_size(theme::META_SIZE))
                     .text_color(cx.theme().muted_foreground)
-                    .child(since.clone()),
+                    .child(coverage.clone()),
             );
         }
-        if let Some(latest) = chart.latest_label.as_ref() {
-            title = title.child(
+        let root = div()
+            .flex_auto()
+            .flex()
+            .flex_col()
+            .gap(px(theme::CONTROL_GAP))
+            .child(
                 div()
-                    .id("overview-chart-latest")
-                    .test_support()
-                    .aria_label(latest.clone())
-                    .text_size(crate::theme::text_size(theme::META_SIZE))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(latest.clone()),
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(theme::CONTROL_GAP))
+                    .child(title)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(theme::SECTION_GAP))
+                            .child(legend(chart, cx))
+                            .child(semantics::keyboard_ring(semantics::button(
+                                Button::new("overview-exact-toggle")
+                                    .track_focus(&self.exact_toggle)
+                                    .label(text(cx, "Exact values", "精确数值"))
+                                    .selected(self.show_exact)
+                                    .toggled(self.show_exact)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.show_exact = !this.show_exact;
+                                        this.exact_scroll.set_offset(Default::default());
+                                        this.exact_x_scroll.set_offset(Default::default());
+                                        cx.notify();
+                                    })),
+                                false,
+                                false,
+                                cx,
+                            ))),
+                    ),
+            )
+            .child(
+                // 图表的尺寸只在这里给出；柱子、刻度和日期都按它计算。
+                reading_area("overview-chart-plot", cx)
+                    .flex_auto()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("overview-chart-bars")
+                            .test_support()
+                            .role(gpui_kit::Role::Image)
+                            .aria_label(chart.plot_label.clone())
+                            .relative()
+                            .min_w_0()
+                            .flex_auto()
+                            .flex()
+                            .flex_col()
+                            .child(HeightSpan(plot_height))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .inset_0()
+                                    .child(plot(&chart.plot, &self.chart_tooltip)),
+                            ),
+                    ),
             );
-        }
-        let mut root = div().flex().flex_col().gap(px(theme::CONTROL_GAP)).child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(theme::CONTROL_GAP))
-                .child(title)
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(theme::SECTION_GAP))
-                        .child(legend(chart, cx))
-                        .child(semantics::button(
-                            Button::new("overview-exact-toggle")
-                                .label(text(cx, "Exact values", "精确数值"))
-                                .selected(self.show_exact)
-                                .toggled(self.show_exact)
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.show_exact = !this.show_exact;
-                                    this.exact_scroll.set_offset(Default::default());
-                                    this.exact_x_scroll.set_offset(Default::default());
-                                    cx.notify();
-                                })),
-                            false,
-                            false,
-                            cx,
-                        )),
-                ),
-        );
-        if let Some(empty) = chart.empty_message {
-            root = root.child(
-                div()
-                    .py(px(theme::SECTION_GAP))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(empty),
-            );
-        } else {
-            root = root
-                .child(bars(chart, &self.chart_tooltip, cx))
-                .child(ticks(chart, cx));
-        }
-        root = root.when(self.show_exact, |el| el.child(self.exact_table(chart, cx)));
-        if let Some(note) = chart.other_requests_note.as_ref() {
-            root = root.child(
-                div()
-                    .text_size(crate::theme::text_size(theme::META_SIZE))
-                    .text_color(cx.theme().muted_foreground)
-                    .child(note.clone()),
-            );
-        }
-        root
+        root.when(self.show_exact, |el| {
+            el.child(
+                // 不向上外扩，与上方的绘图区实色面留出间隙。
+                reading_area("overview-exact-surface", cx)
+                    .mt(px(0.))
+                    .flex_shrink_0()
+                    .child(self.exact_table(chart, cx)),
+            )
+        })
     }
 
     fn exact_table(&self, chart: &DailyChartModel, cx: &mut Context<Self>) -> impl IntoElement {
@@ -249,19 +309,16 @@ impl OverviewView {
         let body_h = (row_h * row_count as f32).min(max_body_h);
 
         let mut header = div().flex().items_center().h(px(header_h)).min_w(px(640.));
-        for (index, label) in [
-            text(cx, "Date", "日期"),
-            "Claude Code",
-            "Codex",
-            "Antigravity",
-            "OpenCode",
-            text(cx, "Chart total", "图中合计"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        let columns = std::iter::once(text(cx, "Date", "日期").into())
+            .chain(chart.plot.series.iter().map(|series| series.title.clone()))
+            .chain([total_title(Language::current(cx)).into()]);
+        for (index, label) in columns.enumerate() {
             header = header.child(
                 div()
+                    .id(("overview-exact-column", index))
+                    .test_support()
+                    .role(gpui_kit::Role::ColumnHeader)
+                    .aria_label(label.clone())
                     .flex_1()
                     .min_w_0()
                     .text_size(crate::theme::text_size(theme::META_SIZE))
@@ -271,13 +328,7 @@ impl OverviewView {
         }
 
         let mut inner = div().min_w(px(640.)).flex().flex_col().child(header);
-        if chart.days_empty {
-            inner = inner.child(div().text_color(cx.theme().muted_foreground).child(text(
-                cx,
-                "Daily breakdown unavailable",
-                "逐日明细不可用",
-            )));
-        } else if row_count > 0 {
+        if row_count > 0 {
             let rows_model = Arc::clone(&chart.exact_rows);
             let list = uniform_list(
                 "overview-exact-rows",
@@ -398,7 +449,7 @@ fn exact_row(
 fn day_row(
     id: &SharedString,
     description: &SharedString,
-    cells: &[SharedString; 6],
+    cells: &[SharedString],
     focus: &FocusHandle,
     row_height: f32,
     on_next: impl Fn(&ExactNextRow, &mut Window, &mut App) + 'static,
@@ -449,199 +500,28 @@ fn quiet_row(
     .into_any_element()
 }
 
-pub(super) fn hit_daily_chart(
-    days: &[ChartDayModel],
-    compact_gap: bool,
-    bounds: Bounds<Pixels>,
-    position: Point<Pixels>,
-) -> Option<(u64, SharedString)> {
-    let count = days.len();
-    if count == 0 {
-        return None;
-    }
-    let width = f32::from(bounds.size.width);
-    let gap = if compact_gap { 1. } else { 3. };
-    let total_gap = gap * count.saturating_sub(1) as f32;
-    let col_w = ((width - total_gap) / count as f32).max(0.);
-    if col_w <= 0. {
-        return None;
-    }
-    let step = col_w + gap;
-    let rel_x = f32::from(position.x - bounds.origin.x);
-    if rel_x < 0. || rel_x > width {
-        return None;
-    }
-    let day_index = ((rel_x / step).floor() as usize).min(count - 1);
-    let in_col_x = rel_x - day_index as f32 * step;
-    if in_col_x > col_w {
-        return None;
-    }
-    let day = days.get(day_index)?;
-    let mut cursor_y = f32::from(bounds.bottom());
-    let mouse_y = f32::from(position.y);
-    for (rev_idx, segment) in day.segments.iter().rev().enumerate() {
-        let seg_top = cursor_y - segment.height;
-        if mouse_y >= seg_top && mouse_y <= cursor_y {
-            let key = ((day_index as u64) << 8) | (rev_idx as u64 + 1);
-            return Some((key, segment.detail.clone()));
-        }
-        cursor_y = seg_top;
-    }
-    Some(((day_index as u64) << 8, day.detail.clone()))
-}
-
-fn bars(chart: &DailyChartModel, tooltip: &HoverTooltipController, cx: &App) -> Node {
-    let mode = cx.theme().mode;
-    let background = cx.theme().background;
-    let border = cx.theme().border;
-    let compact_gap = chart.compact_gap;
-    let days = Arc::clone(&chart.days);
-    let prepaint_tooltip = tooltip.clone();
-    let paint_tooltip = tooltip.clone();
-    let top_radii = Corners {
-        top_left: px(theme::CHART_BAR_RADIUS),
-        top_right: px(theme::CHART_BAR_RADIUS),
-        bottom_left: px(0.),
-        bottom_right: px(0.),
-    };
-    let top_sep_border = Edges {
-        top: px(1.),
-        right: px(0.),
-        bottom: px(0.),
-        left: px(0.),
-    };
-    let dashed_bottom = Edges {
-        top: px(0.),
-        right: px(0.),
-        bottom: px(1.),
-        left: px(0.),
-    };
-    let chart_canvas = canvas(
-        move |bounds, window, _| prepaint_tooltip.prepaint(bounds, window),
-        move |bounds, (hitbox, visible_bounds), window, _| {
-            let hit_days = Arc::clone(&days);
-            paint_tooltip.register_listeners(
-                bounds,
-                visible_bounds,
-                hitbox,
-                Rc::new(move |bounds, pos| hit_daily_chart(&hit_days, compact_gap, bounds, pos)),
-                window,
-            );
-            let clip = window.content_mask().bounds;
-            if !bounds.intersects(&clip) {
-                return;
-            }
-            for fraction in [0.25_f32, 0.5, 0.75] {
-                let line_bounds = Bounds::new(
-                    point(
-                        bounds.origin.x,
-                        bounds.origin.y + px(theme::OVERVIEW_CHART_HEIGHT * fraction),
-                    ),
-                    size(bounds.size.width, px(1.)),
-                );
-                if line_bounds.intersects(&clip) {
-                    window.paint_quad(fill(line_bounds, border));
-                }
-            }
-            let count = days.len();
-            if count == 0 {
-                return;
-            }
-            let gap = if compact_gap { 1. } else { 3. };
-            let total_gap = gap * count.saturating_sub(1) as f32;
-            let col_w = ((f32::from(bounds.size.width) - total_gap) / count as f32).max(0.);
-            if col_w <= 0. {
-                return;
-            }
-            let step = col_w + gap;
-            let bottom = bounds.bottom();
-            for (index, day) in days.iter().enumerate() {
-                let col_x = bounds.origin.x + px(index as f32 * step);
-                if day.segments.is_empty() {
-                    let dash_bounds =
-                        Bounds::new(point(col_x, bottom - px(1.)), size(px(col_w), px(1.)));
-                    if dash_bounds.intersects(&clip) {
-                        window.paint_quad(quad(
-                            dash_bounds,
-                            Corners::default(),
-                            transparent_black(),
-                            dashed_bottom,
-                            border,
-                            BorderStyle::Dashed,
-                        ));
-                    }
-                    continue;
-                }
-                let mut cursor_y = bottom;
-                for segment in day.segments.iter().rev() {
-                    let h = px(segment.height);
-                    let seg_top = cursor_y - h;
-                    let seg_bounds = Bounds::new(point(col_x, seg_top), size(px(col_w), h));
-                    if seg_bounds.intersects(&clip) {
-                        // 段间保留 1px 阅读面间隙，其下至少 1px 墨色；仅最上段做小圆角。
-                        let radii = if segment.is_top {
-                            top_radii
-                        } else {
-                            Corners::default()
-                        };
-                        window.paint_quad(quad(
-                            seg_bounds,
-                            radii,
-                            theme::chart_series(segment.series_id, mode),
-                            top_sep_border,
-                            background,
-                            BorderStyle::Solid,
-                        ));
-                    }
-                    cursor_y = seg_top;
-                }
-            }
-        },
-    )
-    .size_full();
-
-    div()
-        .id("overview-chart-bars")
-        .test_support()
-        .relative()
-        .h(px(theme::OVERVIEW_CHART_HEIGHT))
-        .border_b_1()
-        .border_color(border)
-        .child(chart_canvas)
-}
-
-// 仅挂载 ≤7 个等宽分桶标签（7D 逐日、长窗口 6 段中点），与原 90 槽几何中心完全一致。
-fn ticks(chart: &DailyChartModel, cx: &App) -> Node {
-    let mut row = div()
-        .id("overview-chart-axis")
-        .test_support()
-        .flex()
-        .gap(px(if chart.compact_gap { 1. } else { 3. }))
-        .text_size(crate::theme::text_size(theme::META_SIZE))
-        .text_color(cx.theme().muted_foreground);
-    for label in &chart.axis_ticks {
-        row = row.child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .justify_center()
-                .child(div().flex_shrink_0().child(label.clone())),
-        );
-    }
-    row
-}
-
-fn legend(chart: &DailyChartModel, cx: &App) -> impl IntoElement {
+/// 图例与柱子读同一组系列；顺序就是自下而上的堆叠顺序。
+fn legend(chart: &DailyChartModel, cx: &App) -> Node {
     let mode = cx.theme().mode;
     let mut row = div()
+        .id("overview-chart-legend")
+        .test_support()
+        .role(gpui_kit::Role::List)
+        .aria_label(text(cx, "Legend", "图例"))
         .flex()
         .flex_wrap()
         .gap(px(theme::CONTROL_GAP))
         .text_size(crate::theme::text_size(theme::META_SIZE));
-    for entry in &chart.legend {
+    for series in &chart.plot.series {
         row = row.child(
             div()
+                .id(SharedString::from(format!(
+                    "overview-chart-legend-{}",
+                    series.source
+                )))
+                .test_support()
+                .role(gpui_kit::Role::ListItem)
+                .aria_label(series.title.clone())
                 .flex()
                 .items_center()
                 .gap(px(4.))
@@ -650,9 +530,9 @@ fn legend(chart: &DailyChartModel, cx: &App) -> impl IntoElement {
                         .w(px(8.))
                         .h(px(8.))
                         .rounded(px(theme::CHART_BAR_RADIUS))
-                        .bg(theme::chart_series(entry.series_id, mode)),
+                        .bg(theme::chart_series(&series.source, mode)),
                 )
-                .child(entry.title),
+                .child(series.title.clone()),
         );
     }
     row

@@ -41,7 +41,7 @@
 
   // Canonical stored/wire ids:
   // claude, codex, opencode, antigravity, kimi_code, pi, grok, zcode, deepseek_harness.
-  // gemini, existing Gemini spellings, and antigravity_ide are input aliases for Antigravity;
+  // gemini, existing Gemini spellings, antigravity_ide, and antigravity_app are input aliases for Antigravity;
   // omp is an alias for Pi; kimi is an alias for KimiCode (SourceKind::parse_id and serde).
 
   pub struct QueryFilter {
@@ -66,7 +66,17 @@
   // Dashboard owns the full read-only query surface:
   // overview / trends_daily / model_breakdown / provider_breakdown /
   // project_breakdown / source_breakdown / heatmap / logs / diagnostics /
-  // home_overview / insights, all gated through ensure_feature_for_filter.
+  // home_overview / source_daily_series / insights, all gated through ensure_feature_for_filter.
+  //
+  // Not feature-gated: `usage_sync_status` degrades by table and column instead (see Contracts),
+  // and `report_range_utc` only converts dates and reads no table.
+  pub fn usage_sync_status(&self, now: DateTime<Utc>) -> Result<UsageSyncStatus, UsageError>;
+  pub fn report_range_utc(
+      &self,
+      timezone: ReportTimezone,
+      since: NaiveDate,
+      until: NaiveDate,
+  ) -> Result<(DateTime<Utc>, DateTime<Utc>), UsageError>;
   pub fn provider_breakdown(
       &self,
       filter: &QueryFilter,
@@ -108,13 +118,15 @@
 - Provider data comes from llmusage schema 14 columns: `usage_event.provider_label` and `usage_bucket_30m.provider_label`.
 - `FeatureKey::ProviderBreakdown` requires schema `>= 14` and both provider columns. Existing non-provider features keep their existing minimum schema unless a provider filter is supplied.
 - Base projections support schema 10 and later by minimum version plus required table/column checks. Schema 13 changes persisted `gemini` to `antigravity`; schema 14 adds provider columns; schema 18 adds the event range index; schema 19 adds only an Activity covering index. Compatible future additive schemas remain readable and must never be migrated by CCR.
-- `SourceKind::Antigravity::storage_key(schema_version)` resolves to `gemini` for schema 10-12 and `antigravity` for schema 13+. SQL projections for source breakdown, logs, diagnostics, and home overview canonicalize returned legacy `gemini` values to `antigravity` before they reach Tauri or the frontend.
+- llmusage stores Antigravity usage under three ids: `antigravity`, `antigravity_ide`, and `antigravity_app`. `SourceKind::Antigravity.storage_keys(schema_version)` returns all three, plus legacy `gemini` for schema 10-12, so a stored source filter covers every row. SQL projections for overview source counts, source breakdown, logs, diagnostics, and home overview merge `gemini`, `antigravity_ide`, and `antigravity_app` into `antigravity` before grouping, ordering, or limiting; none of these raw ids reach Tauri or the frontend. Other unknown ids stay verbatim.
 - GPUI Usage Page enables `QueryFilter::for_usage_page` to resolve stored aliases through `SourceKind::parse_id`. The report, its previous period, the independent 366-day heatmap, and record pages use the same typed scope. The scoped source breakdown groups canonical identities before computing days and shares, and retains unrecognized identities verbatim. `Dashboard::source_breakdown` keeps its existing cross-source scope and legacy source labels.
 - The current source set is exactly `claude`, `codex`, `opencode`, `antigravity`, `kimi_code`, `pi`, `grok`, `zcode`, and `deepseek_harness`. Usage filtering and source-share denominators include all nine; unknown database sources may remain visible as raw labels but are not promoted into typed frontend filters.
 - `crates/ccr-usage` owns `Dashboard::provider_breakdown` and **all** usage SQL (overview, trends, model/provider/project/source breakdowns, heatmap, logs, diagnostics, home overview) for all CCR surfaces. Tauri and TUI code must delegate to this crate instead of duplicating any aggregation query; the Tauri adapter `Dashboard` is a thin wrapper that only maps `UsageError` to `LlmusageAdapterError`.
 - `Dashboard::open` opens one `SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_URI` connection, registers the DST-aware SQLite function, reads schema/required columns once into an immutable capability snapshot, and reuses both for every section. Section feature gates must not reopen the database.
 - Date API bounds are inclusive local calendar dates. Query SQL converts them to typed RFC 3339 UTC half-open bounds (`timestamp >= ? AND timestamp < ?`), preserving `hour_start` and `event_at` index use. Local grouping uses the machine IANA zone with historical DST rules; an unavailable or unknown IANA zone is an explicit `UsageError::Query`, never a current-offset fallback.
-- `overview` performs one bucket conditional aggregate and one run-log conditional aggregate. `home_overview` performs one date/source bucket aggregate. Project breakdown uses bucket `project_hash`/`project_label`/`project_ref`; `project_path` exists only on `usage_event` and must not be probed on buckets.
+- `overview` performs one bucket conditional aggregate and one run-log conditional aggregate. `home_overview` and `source_daily_series` share one date/source bucket aggregate. `home_overview.series` keeps its four fixed platform fields because Tauri and the generated TypeScript types use them; `source_daily_series` returns every source with records, folds stored aliases through `SourceKind::parse_id`, and its days add up to the source total. The GPUI Overview reads only `source_daily_series`. Project breakdown uses bucket `project_hash`/`project_label`/`project_ref`; `project_path` exists only on `usage_event` and must not be probed on buckets.
+- `Dashboard::usage_sync_status` reads `run_log` and `worker_lock` in one read snapshot and never goes through `ensure_feature_for_filter`. Older databases degrade by table and column: without `run_log(command, status, finished_at)` both fields are `None`; without `run_log.id`, or for a running record without `run_log.started_at` or `worker_lock(lock_name, acquired_at, lease_expires_at)`, only `latest` is `None`. A failed read is an error, never "no import recorded".
+- `Dashboard::report_range_utc` turns the closed report dates `[since, until]` into half-open UTC bounds in the report time zone, so other local stores can be counted over the same days.
 - `Dashboard::provider_breakdown` groups `usage_bucket_30m` by `provider_label`, returns token splits and both cache-aware/cache-free costs, and maps empty provider labels to `provider = null`.
 - `AppPaths::discover()` honors `LLMUSAGE_HOME`, otherwise uses `<home>/.llmusage`; Tauri may use `AppPaths::from_root(existing_root)` to preserve its existing path contract.
 - A provider filter must apply to overview, daily trends, model breakdown, source breakdown, project breakdown, heatmap, and logs through the shared `QueryFilter`.
@@ -145,7 +157,7 @@
 ### 5. Good / Base / Bad Cases
 
 - Good: schema 14 fixture with `openai`, `anthropic`, and empty labels; provider totals sum to source totals and empty labels serialize as `null`.
-- Good: schema 10 `gemini` rows filter and return as canonical `antigravity`; schema 13+ uses only the current stored key.
+- Good: schema 10 `gemini` rows filter and return as canonical `antigravity`; schema 13+ filters on the three current Antigravity ids and no longer matches `gemini`.
 - Good: schemas 18, 19, and a compatible future schema return equivalent overview results; bucket/event range plans name the upstream time indexes.
 - Good: `provider = "openai"` narrows overview/model/source totals to only OpenAI-attributed rows.
 - Good: Tauri provider dashboard and the TUI profile-detail Usage section both call `ccr-usage` and differ only in DTO/error mapping and presentation.
