@@ -763,7 +763,7 @@ mod tests {
     mod copy;
     use super::*;
     use gpui_kit::{
-        TestAppContext, WindowOptions,
+        TestAppContext,
         test::{TestAppContextExt, TestWindowExt},
     };
     use std::time::Duration;
@@ -816,12 +816,9 @@ mod tests {
         cx: &mut TestAppContext,
         services: Services,
     ) -> (gpui_kit::AnyWindowHandle, Entity<InsightsView>) {
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| InsightsView::new(services, window, cx))
-            })
-            .unwrap()
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| InsightsView::new(services, window, cx))
         });
         view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
         (handle, view)
@@ -965,12 +962,9 @@ mod tests {
             trash.trash_sessions(["synthetic-session"])
         })
         .unwrap();
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| InsightsView::new(services, window, cx))
-            })
-            .unwrap()
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| InsightsView::new(services, window, cx))
         });
         view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
         cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
@@ -1037,12 +1031,9 @@ mod tests {
         cx.executor().allow_parking();
         let (root, owner, services, path, id) =
             crate::runtime::insights::session_operations::tests::fixture();
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| InsightsView::new(services, window, cx))
-            })
-            .unwrap()
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| InsightsView::new(services, window, cx))
         });
         view.update(cx, |this, cx| this.open_product(InsightsPage::Sessions, cx));
         cx.wait_for(handle, Duration::from_secs(10), |_, cx| {

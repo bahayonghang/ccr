@@ -491,7 +491,7 @@ mod tests {
     use ccr_app::runtime::RuntimeOwner;
     use ccr_db::models::checkin::{CreateAccountRequest, CreateProviderRequest};
     use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-    use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+    use gpui_kit::{AppContext, TestAppContext};
     use std::time::{Duration, Instant};
 
     fn run(services: &Services, operation: Operation, n: u64) {
@@ -616,24 +616,15 @@ mod tests {
         } else if matches!(fixture, FixtureKey::Missing) {
             std::fs::rename(&key, root.path().join("offline-key")).unwrap();
         }
-        let (handle, view) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::init(cx);
-            let options = WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                    gpui_kit::Bounds::centered(
-                        None,
-                        gpui_kit::size(gpui_kit::px(960.), gpui_kit::px(640.)),
-                        cx,
-                    ),
-                )),
-                ..Default::default()
-            };
-            gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| CheckinView::new(services, window, cx))
-            })
-            .unwrap()
         });
+        let (handle, view) = crate::test_window::open_sized(
+            cx,
+            gpui_kit::size(gpui_kit::px(960.), gpui_kit::px(640.)),
+            |window, cx| cx.new(|cx| CheckinView::new(services, window, cx)),
+        );
         cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
         cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
             !view.read(cx).rows().is_empty()
@@ -1096,24 +1087,15 @@ mod tests {
         drop(conn);
 
         for width in [760., 1280.] {
-            let (handle, view) = cx.update(|cx| {
+            cx.update(|cx| {
                 gpui_kit::init(cx);
                 crate::theme::init(cx);
-                let options = WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                        gpui_kit::Bounds::centered(
-                            None,
-                            gpui_kit::size(gpui_kit::px(width), gpui_kit::px(760.)),
-                            cx,
-                        ),
-                    )),
-                    ..Default::default()
-                };
-                gpui_kit::open_window(options, cx, |window, cx| {
-                    cx.new(|cx| CheckinView::new(services.clone(), window, cx))
-                })
-                .unwrap()
             });
+            let (handle, view) = crate::test_window::open_sized(
+                cx,
+                gpui_kit::size(gpui_kit::px(width), gpui_kit::px(760.)),
+                |window, cx| cx.new(|cx| CheckinView::new(services.clone(), window, cx)),
+            );
             cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
             cx.wait_for(handle, Duration::from_secs(10), |w, _| {
                 w.try_find("checkin-new-account").is_some()
@@ -1345,12 +1327,9 @@ mod tests {
             .unwrap()
             .id
             .clone();
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| CheckinView::new(services, window, cx))
-            })
-            .unwrap()
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| CheckinView::new(services, window, cx))
         });
         cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
         cx.wait_for(handle, Duration::from_secs(10), |_, cx| {

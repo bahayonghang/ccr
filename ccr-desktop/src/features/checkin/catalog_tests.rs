@@ -279,20 +279,14 @@ fn enrollment_waits_for_a_verified_snapshot_before_reporting_changes(cx: &mut Te
         root.path(),
         &CheckinProvider::new("Renamed".into(), "https://anyrouter.top".into()),
     ));
-    let (h, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
-        let options = gpui_kit::WindowOptions {
-            window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                gpui_kit::Bounds::centered(None, gpui_kit::size(px(960.), px(640.)), cx),
-            )),
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
-        })
-        .unwrap()
     });
+    let (h, view) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(960.), px(640.)), |window, cx| {
+            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
+        });
     cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
     wait(cx, h, |w| w.try_find("catalog-summary").is_some());
     cx.update_window(h, |_, w, cx| {
@@ -1195,26 +1189,14 @@ fn open_checkin_view_with_controller(
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                    None,
-                    size(px(width), px(height)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    let mut view = CheckinView::new(services, window, cx);
-                    view.set_catalog_sources_controller(controller, cx);
-                    view.refresh(cx);
-                    view
-                })
-            },
-        )
-        .unwrap()
+    });
+    crate::test_window::open_sized(cx, size(px(width), px(height)), |window, cx| {
+        cx.new(|cx| {
+            let mut view = CheckinView::new(services, window, cx);
+            view.set_catalog_sources_controller(controller, cx);
+            view.refresh(cx);
+            view
+        })
     })
 }
 

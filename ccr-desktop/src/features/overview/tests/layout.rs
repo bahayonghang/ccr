@@ -45,26 +45,13 @@ fn open_with(
     width: f32,
     height: f32,
 ) -> (AnyWindowHandle, Entity<OverviewView>) {
-    cx.update(|cx| {
-        let mut overview = None;
-        let (handle, _) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(Bounds::new(
-                    Point::default(),
-                    client(width, height),
-                ))),
-                ..WindowOptions::default()
-            },
-            cx,
-            |_, cx| {
-                let view = cx.new(|cx| OverviewView::new(services, cx));
-                overview = Some(view.clone());
-                cx.new(|_| Sheet { overview: view })
-            },
-        )
-        .unwrap_or_else(|e| panic!("sheet window: {e}"));
-        (handle, overview.unwrap_or_else(|| panic!("overview")))
-    })
+    let mut overview = None;
+    let (handle, _) = crate::test_window::open_sized(cx, client(width, height), |_, cx| {
+        let view = cx.new(|cx| OverviewView::new(services, cx));
+        overview = Some(view.clone());
+        cx.new(|_| Sheet { overview: view })
+    });
+    (handle, overview.unwrap_or_else(|| panic!("overview")))
 }
 
 const PANELS: [&str; 6] = [

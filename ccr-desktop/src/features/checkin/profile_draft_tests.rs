@@ -16,7 +16,7 @@ use ccr_db::{
     models::checkin::{CheckinAccount, CheckinProvider},
 };
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+use gpui_kit::{AppContext, TestAppContext};
 use std::time::Duration;
 
 fn read_profiles_state(source: &ConfigSource) -> (Vec<u8>, String) {
@@ -66,29 +66,14 @@ fn open_shell_with_source(
     height: f32,
 ) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<Shell>) {
     let services = crate::runtime::Services::new(owner.handle(), source);
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        let window = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                    gpui_kit::Bounds::centered(
-                        None,
-                        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
-                        cx,
-                    ),
-                )),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
-                })
-            },
-        )
-        .unwrap();
-        (window.0, window.1)
-    })
+    cx.update(gpui_kit::init);
+    crate::test_window::open_sized(
+        cx,
+        gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height)),
+        |window, cx| {
+            cx.new(|cx| Shell::new_with_preferences(services, Ok(Default::default()), window, cx))
+        },
+    )
 }
 
 fn provider_row_index(w: &mut gpui_kit::Window, needle: &str) -> usize {

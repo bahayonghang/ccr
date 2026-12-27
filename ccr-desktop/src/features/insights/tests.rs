@@ -9,7 +9,7 @@ use ccr_db::database::{
 };
 use ccr_usage::fixtures::{SeedBucket, create_projection_db, seed_bucket};
 use gpui_kit::{
-    TestAppContext, WindowOptions,
+    TestAppContext,
     test::{TestAppContextExt, TestWindowExt},
 };
 use std::time::Duration;
@@ -42,19 +42,16 @@ async fn import_controls_reject_fixture_then_reattach_and_cancel_retained_work(
     std::fs::create_dir_all(root.path().join("home")).unwrap();
     let services = services(&owner, root.path());
     let requests = InsightsRequests::new(&services);
-    let (handle, shell) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                crate::shell::Shell::new_with_preferences(
-                    services.clone(),
-                    Ok(Default::default()),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, shell) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            crate::shell::Shell::new_with_preferences(
+                services.clone(),
+                Ok(Default::default()),
+                window,
+                cx,
+            )
         })
-        .unwrap()
     });
     let view = cx.update(|cx| shell.read(cx).insights_view());
     cx.update_window(handle, |_, window, cx| {
@@ -250,19 +247,16 @@ async fn shell_usage_exposes_policy_writes_without_a_usage_database(cx: &mut Tes
     let owner = RuntimeOwner::new().unwrap();
     let executor = owner.handle();
     let root = tempfile::tempdir().unwrap();
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                crate::shell::Shell::new_with_preferences(
-                    services(&owner, root.path()),
-                    Ok(Default::default()),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            crate::shell::Shell::new_with_preferences(
+                services(&owner, root.path()),
+                Ok(Default::default()),
+                window,
+                cx,
+            )
         })
-        .unwrap()
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -340,12 +334,9 @@ async fn rendered_usage_controls_read_fixture_filters_and_keep_exact_costs(
     );
     connection.close().unwrap();
     let before = std::fs::read(&paths.db_path).unwrap();
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| InsightsView::new(services(&owner, root.path()), window, cx))
-        })
-        .unwrap()
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| InsightsView::new(services(&owner, root.path()), window, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -481,27 +472,24 @@ fn archive_candidate_rows_are_virtualized_and_keyboard_selection_uses_opaque_ids
             source_fidelity: "partial".into(),
         })
         .collect();
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut view = InsightsView::new(services(&owner, root.path()), window, cx);
-                view.page = InsightsPage::Sessions;
-                view.snapshot = Some(Arc::new(InsightsSnapshot::Sessions {
-                    page: ccr_app::sessions::SessionPage {
-                        items: rows,
-                        next_cursor: None,
-                        off_page_title: None,
-                    },
-                    statuses: Vec::new(),
-                    archive_present: true,
-                    index: None,
-                    indexed: true,
-                }));
-                view
-            })
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let mut view = InsightsView::new(services(&owner, root.path()), window, cx);
+            view.page = InsightsPage::Sessions;
+            view.snapshot = Some(Arc::new(InsightsSnapshot::Sessions {
+                page: ccr_app::sessions::SessionPage {
+                    items: rows,
+                    next_cursor: None,
+                    off_page_title: None,
+                },
+                statuses: Vec::new(),
+                archive_present: true,
+                index: None,
+                indexed: true,
+            }));
+            view
         })
-        .unwrap()
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -539,12 +527,9 @@ async fn records_last_page_renders_its_row_after_a_scrolled_full_page(cx: &mut T
         );
     }
     drop(pool);
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| InsightsView::new(services(&owner, root.path()), window, cx))
-        })
-        .unwrap()
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| InsightsView::new(services(&owner, root.path()), window, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| {
@@ -655,12 +640,9 @@ async fn rendered_archive_drill_in_pages_real_provider_messages_and_clears_plain
     )
     .unwrap();
     drop(pool);
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| InsightsView::new(services(&owner, root.path()), window, cx))
-        })
-        .unwrap()
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| InsightsView::new(services(&owner, root.path()), window, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -744,29 +726,18 @@ async fn platform_import_locks_source_and_keeps_read_only_report_after_partial_s
     std::fs::create_dir_all(root.path().join("home")).unwrap();
     let services = services(&owner, root.path()).with_import_fixture(Some(Scenario::Partial));
     let requests = InsightsRequests::new(&services);
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                    gpui_kit::Bounds::centered(None, gpui_kit::size(px(960.), px(640.)), cx),
-                )),
-                ..WindowOptions::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    crate::shell::Shell::new_with_preferences(
-                        services,
-                        Ok(Default::default()),
-                        window,
-                        cx,
-                    )
-                })
-            },
-        )
-        .unwrap()
-    });
+    cx.update(gpui_kit::init);
+    let (handle, _) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(960.), px(640.)), |window, cx| {
+            cx.new(|cx| {
+                crate::shell::Shell::new_with_preferences(
+                    services,
+                    Ok(Default::default()),
+                    window,
+                    cx,
+                )
+            })
+        });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("nav-codex", cx);

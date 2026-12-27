@@ -7,7 +7,7 @@ use crate::runtime::sync::SyncLocal;
 use crate::shell::Shell;
 use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{AppContext, Focusable, TestAppContext, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AppContext, Focusable, TestAppContext, px, size};
 use std::time::Duration;
 
 struct SyncWithNeighbor {
@@ -39,23 +39,14 @@ async fn ssh_sync_unavailable_database_and_disconnect_controls_do_not_start_acti
     source.select_environment(ccr_app::runtime::EnvironmentId::Ssh(
         "synthetic-host".into(),
     ));
-    let (handle, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(crate::locales::Language::English);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                    None,
-                    size(px(1280.), px(1200.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| SyncView::new(source, window, cx)),
-        )
-        .unwrap()
     });
+    let (handle, view) =
+        crate::test_window::open_sized(cx, size(px(1280.), px(1200.)), |window, cx| {
+            cx.new(|cx| SyncView::new(source, window, cx))
+        });
     view.update(cx, |this, _| {
         this.snapshot = Some(SyncSnapshot::Present(SyncLocal {
             revision: "synthetic-revision".into(),
@@ -165,27 +156,14 @@ async fn disconnect_and_batch_actions_preserve_versions_and_never_contact_fixtur
         .insert("extension".into(), "preserved".into());
     std::fs::write(&path, toml::to_string(&value).unwrap()).unwrap();
     std::fs::write(&legacy, b"legacy-private-fixture-password").unwrap();
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        let (handle, harness) = gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                    None,
-                    size(px(1280.), px(1200.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| SyncWithNeighbor {
-                    view: cx.new(|cx| SyncView::new(services(&owner, root.path()), window, cx)),
-                })
-            },
-        )
-        .unwrap();
-        (handle, harness.read(cx).view.clone())
-    });
+    cx.update(gpui_kit::init);
+    let (handle, harness) =
+        crate::test_window::open_sized(cx, size(px(1280.), px(1200.)), |window, cx| {
+            cx.new(|cx| SyncWithNeighbor {
+                view: cx.new(|cx| SyncView::new(services(&owner, root.path()), window, cx)),
+            })
+        });
+    let view = cx.update(|cx| harness.read(cx).view.clone());
     view.update(cx, |this, cx| this.refresh(cx));
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
         view.read(cx).snapshot.is_some()
@@ -322,22 +300,11 @@ async fn saved_settings_and_operation_results_survive_leaving_the_view(cx: &mut 
     let owner = RuntimeOwner::new().unwrap();
     let services = services(&owner, root.path());
     let retained = services.clone();
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                    None,
-                    size(px(1280.), px(1200.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| SyncView::new(services, window, cx)),
-        )
-        .unwrap()
-    });
+    cx.update(gpui_kit::init);
+    let (handle, view) =
+        crate::test_window::open_sized(cx, size(px(1280.), px(1200.)), |window, cx| {
+            cx.new(|cx| SyncView::new(services, window, cx))
+        });
     view.update(cx, |this, cx| this.refresh(cx));
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
         view.read(cx).snapshot.is_some()
@@ -434,25 +401,11 @@ fn open_with_preferences(
     viewport: gpui_kit::Size<gpui_kit::Pixels>,
     preferences: DesktopPreferences,
 ) -> gpui_kit::AnyWindowHandle {
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                    None, viewport, cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(services(owner, root), Ok(preferences), window, cx)
-                })
-            },
-        )
-        .unwrap()
-        .0
+    cx.update(gpui_kit::init);
+    crate::test_window::open_sized(cx, viewport, |window, cx| {
+        cx.new(|cx| Shell::new_with_preferences(services(owner, root), Ok(preferences), window, cx))
     })
+    .0
 }
 
 fn labels(window: &gpui_kit::Window) -> String {
@@ -698,23 +651,14 @@ async fn asset_controls_require_confirmation_and_clear_passphrase_on_leave(
     let owner = RuntimeOwner::new().unwrap();
     let services = services(&owner, root.path());
     let retained = services.clone();
-    let (handle, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(crate::locales::Language::English);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                    None,
-                    size(px(1280.), px(1000.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| SyncView::new(services, window, cx)),
-        )
-        .unwrap()
     });
+    let (handle, view) =
+        crate::test_window::open_sized(cx, size(px(1280.), px(1000.)), |window, cx| {
+            cx.new(|cx| SyncView::new(services, window, cx))
+        });
     view.update(cx, |v, cx| v.refresh(cx));
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
         view.read(cx).snapshot.is_some()
@@ -1012,23 +956,14 @@ async fn asset_transfers_keep_scope_and_report_real_loopback_results(cx: &mut Te
 
     let owner = RuntimeOwner::new().unwrap();
     let retained = services(&owner, root.path()).with_sync_loopback_fixture();
-    let (handle, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(crate::locales::Language::English);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                    None,
-                    size(px(960.), px(640.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| SyncView::new(retained.clone(), window, cx)),
-        )
-        .unwrap()
     });
+    let (handle, view) =
+        crate::test_window::open_sized(cx, size(px(960.), px(640.)), |window, cx| {
+            cx.new(|cx| SyncView::new(retained.clone(), window, cx))
+        });
     view.update(cx, |view, cx| view.open("Local".into(), cx));
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
         view.read(cx).snapshot.is_some()

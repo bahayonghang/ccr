@@ -863,8 +863,8 @@ fn folder_field(
 mod tests {
     use super::*;
     use ccr_app::runtime::RuntimeOwner;
+    use gpui_kit::TestAppContext;
     use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-    use gpui_kit::{TestAppContext, WindowOptions};
     use std::time::Duration;
 
     #[gpui_kit::test]
@@ -898,13 +898,12 @@ mod tests {
             },
         );
         let retained = services.clone();
-        let (handle, view) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(crate::locales::Language::English);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| SyncView::new(services, window, cx))
-            })
-            .unwrap()
+        });
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| SyncView::new(services, window, cx))
         });
         view.update(cx, |this, cx| this.refresh(cx));
         cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
@@ -971,8 +970,8 @@ mod controls {
     use ccr_app::runtime::RuntimeOwner;
     use gpui_kit::test::{TestAppContextExt, TestWindowExt};
     use gpui_kit::{
-        Bounds, InputEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-        TestAppContext, WindowBounds, WindowOptions, size,
+        InputEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+        TestAppContext, size,
     };
     use std::time::Duration;
 
@@ -989,23 +988,14 @@ mod controls {
                 delay: Duration::ZERO,
             },
         );
-        let (handle, view) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(crate::locales::Language::English);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        size(px(960.), px(1200.)),
-                        cx,
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| SyncView::new(services, window, cx)),
-            )
-            .unwrap()
         });
+        let (handle, view) =
+            crate::test_window::open_sized(cx, size(px(960.), px(1200.)), |window, cx| {
+                cx.new(|cx| SyncView::new(services, window, cx))
+            });
         view.update(cx, |view, cx| view.refresh(cx));
         (handle, view)
     }

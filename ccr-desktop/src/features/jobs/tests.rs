@@ -1,9 +1,7 @@
 use super::*;
 use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{
-    AnyWindowHandle, Role, SharedString, TestAppContext, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{AnyWindowHandle, Role, SharedString, TestAppContext, px, size};
 
 fn fixture_services(owner: &RuntimeOwner, root: &std::path::Path) -> Services {
     Services::new(
@@ -67,12 +65,9 @@ async fn revisit_reattaches_owner_and_rejects_old_generation_or_job(cx: &mut Tes
         )
         .unwrap_or_else(|_| panic!("admit"));
     let id = admission.snapshot.job_id.clone();
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| JobsView::new(services, window, cx))
-        })
-        .unwrap_or_else(|_| panic!("window"))
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| JobsView::new(services, window, cx))
     });
     cx.update_window(handle, |_, _, cx| {
         view.update(cx, |this, cx| {
@@ -1181,18 +1176,9 @@ fn open_at(
     cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    gpui_kit::point(px(0.), px(0.)),
-                    size(px(width), px(height)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| JobsView::new(services, window, cx)),
-        )
-        .unwrap_or_else(|_| panic!("window"))
+    });
+    crate::test_window::open_sized(cx, size(px(width), px(height)), |window, cx| {
+        cx.new(|cx| JobsView::new(services, window, cx))
     })
 }
 
@@ -1386,22 +1372,14 @@ async fn f6_region_cycle_covers_command_list_and_work_column(cx: &mut TestAppCon
     let fixture = tempfile::tempdir().unwrap_or_else(|_| panic!("fixture"));
     let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
     let services = fixture_services(&owner, fixture.path());
-    let (handle, shell) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    gpui_kit::point(px(0.), px(0.)),
-                    size(px(1280.), px(800.)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| crate::shell::Shell::new(services, window, cx)),
-        )
-        .unwrap_or_else(|_| panic!("shell window"))
     });
+    let (handle, shell) =
+        crate::test_window::open_sized(cx, size(px(1280.), px(800.)), |window, cx| {
+            cx.new(|cx| crate::shell::Shell::new(services, window, cx))
+        });
     cx.wait_for(handle, std::time::Duration::from_secs(10), |window, _| {
         window.try_find("nav-commands").is_some()
     })

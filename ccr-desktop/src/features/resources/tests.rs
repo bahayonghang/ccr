@@ -6,7 +6,6 @@ use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
 use gpui_kit::{
     InputEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TestAppContext,
-    WindowOptions,
 };
 use std::time::Duration;
 
@@ -53,20 +52,17 @@ async fn scoped_editor_uses_real_workers_original_revision_and_cancel_teardown(
             delay: Duration::ZERO,
         },
     );
-    let (handle, host) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let view = cx.new(|cx| ResourcesView::new(services, window, cx));
-                let subscription = cx.observe(&view, |_, _, cx| cx.notify());
-                Host {
-                    view,
-                    outside: cx.focus_handle(),
-                    _subscription: subscription,
-                }
-            })
+    cx.update(gpui_kit::init);
+    let (handle, host) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let view = cx.new(|cx| ResourcesView::new(services, window, cx));
+            let subscription = cx.observe(&view, |_, _, cx| cx.notify());
+            Host {
+                view,
+                outside: cx.focus_handle(),
+                _subscription: subscription,
+            }
         })
-        .unwrap()
     });
     let view = cx.update(|cx| host.read(cx).view.clone());
     cx.update_window(handle, |_, _, cx| view.update(cx, |this, cx| this.load(cx)))
@@ -229,12 +225,9 @@ fn leave_discards_scoped_pending_text_and_old_response_identity(cx: &mut TestApp
             delay: Duration::ZERO,
         },
     );
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| ResourcesView::new(services, window, cx))
-        })
-        .unwrap()
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| ResourcesView::new(services, window, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         let key = RequestKey {
@@ -328,30 +321,19 @@ fn builtin_template_presets_feed_the_original_instruction_session(cx: &mut TestA
             delay: Duration::ZERO,
         },
     );
-    let (handle, host) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                    gpui_kit::Bounds::centered(None, gpui_kit::size(px(1360.), px(900.)), cx),
-                )),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    let view = cx.new(|cx| ResourcesView::new(services, window, cx));
-                    let subscription = cx.observe(&view, |_, _, cx| cx.notify());
-                    Host {
-                        view,
-                        outside: cx.focus_handle(),
-                        _subscription: subscription,
-                    }
-                })
-            },
-        )
-        .unwrap()
-    });
+    cx.update(gpui_kit::init);
+    let (handle, host) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(1360.), px(900.)), |window, cx| {
+            cx.new(|cx| {
+                let view = cx.new(|cx| ResourcesView::new(services, window, cx));
+                let subscription = cx.observe(&view, |_, _, cx| cx.notify());
+                Host {
+                    view,
+                    outside: cx.focus_handle(),
+                    _subscription: subscription,
+                }
+            })
+        });
     let view = cx.update(|cx| host.read(cx).view.clone());
     cx.update_window(handle, |_, _, cx| view.update(cx, |this, cx| this.load(cx)))
         .unwrap();
@@ -499,31 +481,22 @@ async fn claude_extensions_show_same_name_sources_and_gate_full_legacy_export(
             delay: Duration::ZERO,
         },
     );
-    let (handle, host) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                    gpui_kit::Bounds::centered(None, gpui_kit::size(px(1360.), px(1400.)), cx),
-                )),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    let view = cx.new(|cx| ResourcesView::new(services, window, cx));
-                    let subscription = cx.observe(&view, |_, _, cx| cx.notify());
-                    Host {
-                        view,
-                        outside: cx.focus_handle(),
-                        _subscription: subscription,
-                    }
-                })
-            },
-        )
-        .unwrap()
     });
+    let (handle, host) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(1360.), px(1400.)), |window, cx| {
+            cx.new(|cx| {
+                let view = cx.new(|cx| ResourcesView::new(services, window, cx));
+                let subscription = cx.observe(&view, |_, _, cx| cx.notify());
+                Host {
+                    view,
+                    outside: cx.focus_handle(),
+                    _subscription: subscription,
+                }
+            })
+        });
     let view = cx.update(|cx| host.read(cx).view.clone());
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| {

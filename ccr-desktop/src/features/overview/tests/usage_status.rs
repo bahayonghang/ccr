@@ -394,18 +394,10 @@ async fn sync_entry_opens_the_confirmation_and_returning_reads_again(cx: &mut Te
         provider_home: root.join("home"),
     });
     let requests = InsightsRequests::new(&services);
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                crate::shell::Shell::new_with_preferences(
-                    services,
-                    Ok(Default::default()),
-                    window,
-                    cx,
-                )
-            })
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            crate::shell::Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
         })
-        .unwrap_or_else(|e| panic!("shell: {e}"))
     });
     cx.wait_for(handle, Duration::from_secs(10), |window, _| {
         window.try_find("overview-sync-usage").is_some()

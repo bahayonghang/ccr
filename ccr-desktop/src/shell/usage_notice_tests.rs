@@ -19,10 +19,7 @@ use ccr_usage::fixtures::{
 };
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, TestAppContext, Window, WindowBounds,
-    WindowOptions, point, px, size,
-};
+use gpui_kit::{AnyWindowHandle, AppContext, Entity, TestAppContext, Window, point, px, size};
 use std::time::Duration;
 
 const NOTICE: &str = "sidebar-usage-notice";
@@ -71,29 +68,16 @@ impl Stage {
         height: f32,
     ) -> (AnyWindowHandle, Entity<Shell>) {
         cx.executor().allow_parking();
-        cx.update(|cx| {
-            crate::init_ui(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        point(px(0.), px(0.)),
-                        size(px(width), px(height)),
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        Shell::new_with_preferences(
-                            self.services.clone(),
-                            Ok(Default::default()),
-                            window,
-                            cx,
-                        )
-                    })
-                },
-            )
-            .unwrap()
+        cx.update(crate::init_ui);
+        crate::test_window::open_sized(cx, size(px(width), px(height)), |window, cx| {
+            cx.new(|cx| {
+                Shell::new_with_preferences(
+                    self.services.clone(),
+                    Ok(Default::default()),
+                    window,
+                    cx,
+                )
+            })
         })
     }
 }

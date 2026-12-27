@@ -1,8 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use gpui_kit::{
-    AppContext, TestAppContext, WindowBounds, WindowOptions, px, size, test::TestWindowExt,
-};
+use gpui_kit::{AppContext, TestAppContext, px, size, test::TestWindowExt};
 #[gpui_kit::test]
 fn s2_review_starts_with_safe_cancel_rejects_early_enter_and_dies_on_suspend(
     cx: &mut TestAppContext,
@@ -15,22 +13,11 @@ fn s2_review_starts_with_safe_cancel_rejects_early_enter_and_dies_on_suspend(
         crate::runtime::benchmark::stream::tests::source(root.path()),
     );
     let check = services.clone();
-    let (handle, monitor) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                    None,
-                    size(px(1200.), px(1000.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| super::super::MonitoringView::new(services, window, cx)),
-        )
-        .unwrap()
-    });
+    cx.update(gpui_kit::init);
+    let (handle, monitor) =
+        crate::test_window::open_sized(cx, size(px(1200.), px(1000.)), |window, cx| {
+            cx.new(|cx| super::super::MonitoringView::new(services, window, cx))
+        });
     cx.update_window(handle, |_, window, cx| {
         let view = monitor.read(cx).benchmark.clone().unwrap();
         window.render_frame(cx);

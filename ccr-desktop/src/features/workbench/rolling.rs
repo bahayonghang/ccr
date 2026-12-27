@@ -173,7 +173,7 @@ mod tests {
     use crate::runtime::ConfigSource;
     use ccr_app::runtime::RuntimeOwner;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+    use gpui_kit::{AppContext, TestAppContext};
     use std::time::{Duration, Instant};
 
     #[gpui_kit::test]
@@ -189,16 +189,13 @@ mod tests {
                 delay: Duration::ZERO,
             },
         );
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|cx| {
-                    let mut view = WorkbenchView::new(services, cx);
-                    view.open(Platform::Codex, cx);
-                    view
-                })
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |_, cx| {
+            cx.new(|cx| {
+                let mut view = WorkbenchView::new(services, cx);
+                view.open(Platform::Codex, cx);
+                view
             })
-            .unwrap()
         });
         let codex = root.path().join("desktop-platform-fixture/home/.codex");
         assert!(!codex.join(".ccr-codex-usage-cache.json").exists());

@@ -853,8 +853,8 @@ mod tests {
     use super::*;
     use crate::runtime::ConfigSource;
     use ccr_app::runtime::RuntimeOwner;
+    use gpui_kit::TestAppContext;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{TestAppContext, WindowOptions};
     use std::time::Duration;
     #[gpui_kit::test]
     fn refresh_hides_previous_local_and_host_catalog_metadata_before_new_data_returns(
@@ -875,20 +875,17 @@ mod tests {
                 },
             );
             services.select_environment(previous.clone());
-            let (handle, view) = cx.update(|cx| {
-                gpui_kit::init(cx);
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                    cx.new(|cx| {
-                        let mut view = ConfigurationApp::new_deferred(services.clone(), window, cx);
-                        let mut cached = row(0);
-                        cached.provider = Some("previous-provider".into());
-                        cached.tags = Some(vec!["previous-tag".into()]);
-                        view.accept_rows(Arc::new(vec![cached]));
-                        view.selected = Some("profile-00000".into());
-                        view
-                    })
+            cx.update(gpui_kit::init);
+            let (handle, view) = crate::test_window::open(cx, |window, cx| {
+                cx.new(|cx| {
+                    let mut view = ConfigurationApp::new_deferred(services.clone(), window, cx);
+                    let mut cached = row(0);
+                    cached.provider = Some("previous-provider".into());
+                    cached.tags = Some(vec!["previous-tag".into()]);
+                    view.accept_rows(Arc::new(vec![cached]));
+                    view.selected = Some("profile-00000".into());
+                    view
                 })
-                .unwrap_or_else(|_| panic!("window"))
             });
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
@@ -952,47 +949,35 @@ mod tests {
         cx.executor().allow_parking();
         let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
         let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                        gpui_kit::point(px(0.), px(0.)),
-                        gpui_kit::size(px(960.), px(640.)),
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        let mut view = ConfigurationApp::new(
-                            Services::new(
-                                owner.handle(),
-                                ConfigSource::Fixture {
-                                    profiles: root.path().join("missing.toml"),
-                                    registry: root.path().join("registry.toml"),
-                                    delay: Duration::ZERO,
-                                },
-                            ),
-                            window,
-                            cx,
-                        );
-                        view.suspend(cx);
-                        view.pinned = true;
-                        let mut a = row(0);
-                        a.provider = Some("provider-a".into());
-                        a.tags = Some(vec!["tag-a".into()]);
-                        let mut b = row(1);
-                        b.provider = Some("provider-b".into());
-                        b.tags = Some(vec!["tag-b".into()]);
-                        b.enabled = false;
-                        view.accept_rows(Arc::new(vec![a, b]));
-                        view
-                    })
-                },
-            )
-            .unwrap_or_else(|e| panic!("window: {e}"))
-        });
+        cx.update(gpui_kit::init);
+        let (handle, view) =
+            crate::test_window::open_sized(cx, gpui_kit::size(px(960.), px(640.)), |window, cx| {
+                cx.new(|cx| {
+                    let mut view = ConfigurationApp::new(
+                        Services::new(
+                            owner.handle(),
+                            ConfigSource::Fixture {
+                                profiles: root.path().join("missing.toml"),
+                                registry: root.path().join("registry.toml"),
+                                delay: Duration::ZERO,
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                    view.suspend(cx);
+                    view.pinned = true;
+                    let mut a = row(0);
+                    a.provider = Some("provider-a".into());
+                    a.tags = Some(vec!["tag-a".into()]);
+                    let mut b = row(1);
+                    b.provider = Some("provider-b".into());
+                    b.tags = Some(vec!["tag-b".into()]);
+                    b.enabled = false;
+                    view.accept_rows(Arc::new(vec![a, b]));
+                    view
+                })
+            });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("configuration-filter-group", cx);
@@ -1054,28 +1039,25 @@ mod tests {
         cx.executor().allow_parking();
         let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
         let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut view = ConfigurationApp::new(
-                        Services::new(
-                            owner.handle(),
-                            ConfigSource::Fixture {
-                                profiles: root.path().join("missing.toml"),
-                                registry: root.path().join("config.toml"),
-                                delay: Duration::ZERO,
-                            },
-                        ),
-                        window,
-                        cx,
-                    );
-                    view.suspend(cx);
-                    view.accept_rows(Arc::new((0..10_000).map(row).collect()));
-                    view
-                })
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                let mut view = ConfigurationApp::new(
+                    Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("missing.toml"),
+                            registry: root.path().join("config.toml"),
+                            delay: Duration::ZERO,
+                        },
+                    ),
+                    window,
+                    cx,
+                );
+                view.suspend(cx);
+                view.accept_rows(Arc::new((0..10_000).map(row).collect()));
+                view
             })
-            .unwrap_or_else(|e| panic!("window: {e}"))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -1234,42 +1216,33 @@ mod tests {
         cx.executor().allow_parking();
         let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
         let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                        gpui_kit::point(px(0.), px(0.)),
-                        gpui_kit::size(px(1600.), px(1000.)),
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        let mut view = ConfigurationApp::new(
-                            Services::new(
-                                owner.handle(),
-                                ConfigSource::Fixture {
-                                    profiles: root.path().join("missing.toml"),
-                                    registry: root.path().join("registry.toml"),
-                                    delay: Duration::ZERO,
-                                },
-                            ),
-                            window,
-                            cx,
-                        );
-                        view.suspend(cx);
-                        view.pinned = true;
-                        let mut disabled = row(1);
-                        disabled.enabled = false;
-                        view.accept_rows(Arc::new(vec![row(0), disabled]));
-                        view
-                    })
-                },
-            )
-            .unwrap_or_else(|e| panic!("window: {e}"))
-        });
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open_sized(
+            cx,
+            gpui_kit::size(px(1600.), px(1000.)),
+            |window, cx| {
+                cx.new(|cx| {
+                    let mut view = ConfigurationApp::new(
+                        Services::new(
+                            owner.handle(),
+                            ConfigSource::Fixture {
+                                profiles: root.path().join("missing.toml"),
+                                registry: root.path().join("registry.toml"),
+                                delay: Duration::ZERO,
+                            },
+                        ),
+                        window,
+                        cx,
+                    );
+                    view.suspend(cx);
+                    view.pinned = true;
+                    let mut disabled = row(1);
+                    disabled.enabled = false;
+                    view.accept_rows(Arc::new(vec![row(0), disabled]));
+                    view
+                })
+            },
+        );
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert!(view.read(cx).selected.is_none(), "no automatic selection");

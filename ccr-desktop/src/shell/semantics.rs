@@ -1,11 +1,11 @@
 //! Decorate the existing Button node; this builder is never rendered.
 use gpui_kit::component::{
-    ActiveTheme, Disableable, FocusableExt, Selectable,
+    ActiveTheme, Disableable, Selectable,
     button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants},
 };
 use gpui_kit::{
-    App, InteractiveElement, Interactivity, IntoElement, MouseMoveEvent, PlatformInput, RenderOnce,
-    Role, SharedString, StatefulInteractiveElement, Styled, Window, point, px,
+    App, InteractiveElement, Interactivity, MouseMoveEvent, PlatformInput, Role, SharedString,
+    StatefulInteractiveElement, Styled, Window, point, px,
 };
 
 /// Exposes an element (usually a Kit `Button`) as a stateful interactive
@@ -61,14 +61,6 @@ pub fn ghost_button(button: Button, disabled: bool, busy: bool, cx: &App) -> But
     states(button, disabled, busy)
 }
 
-/// Draws the Kit focus ring only while the last input came from the keyboard,
-/// like `focus_visible` on plain elements. Kit buttons otherwise draw it whenever
-/// they hold focus, including focus the shell restored without any key press.
-/// Focus itself and the Tab order are unchanged. Apply it as the outermost decoration.
-pub fn keyboard_ring(button: Button) -> KeyboardRing {
-    KeyboardRing(button)
-}
-
 /// Hides every keyboard-only focus ring until the next key press.
 ///
 /// 离开窗口前用过键盘时，GPUI 仍记得最后一次输入是按键；窗口重新激活不算键盘操作。
@@ -81,17 +73,6 @@ pub(super) fn hide_keyboard_ring(window: &mut Window, cx: &mut App) {
             modifiers: window.modifiers(),
         };
         window.dispatch_event(PlatformInput::MouseMove(outside), cx);
-    }
-}
-
-/// A finished Kit button whose focus ring follows [`keyboard_ring`].
-#[derive(IntoElement)]
-pub struct KeyboardRing(Button);
-
-impl RenderOnce for KeyboardRing {
-    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
-        // 输入方式改变时 GPUI 会重绘整个窗口，按绘制时的窗口状态判断即可。
-        self.0.focus_ring(window.last_input_was_keyboard())
     }
 }
 
@@ -189,7 +170,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         AppContext, Context, IntoElement, ParentElement, Render, Styled, TestAppContext, Window,
-        WindowOptions, div,
+        div,
     };
     use std::{cell::Cell, rc::Rc};
 
@@ -224,13 +205,9 @@ mod tests {
     fn disabled_ghost_button_keeps_its_disabled_semantics(cx: &mut TestAppContext) {
         let clicks = Rc::new(Cell::new(0));
         let shared = clicks.clone();
-        let (handle, _) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|_| Harness { clicks: shared })
-            })
-            .unwrap()
-        });
+        cx.update(gpui_kit::init);
+        let (handle, _) =
+            crate::test_window::open(cx, |_, cx| cx.new(|_| Harness { clicks: shared }));
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             // 透明底只改外观：禁用按钮没有焦点绑定、点击无效。
@@ -313,16 +290,15 @@ mod tests {
     ) {
         let disabled_clicks = Rc::new(Cell::new(0));
         let shared = disabled_clicks.clone();
-        let (handle, _) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|_| TabHarness {
-                    active: 0,
-                    disabled_clicks: shared,
-                })
+        });
+        let (handle, _) = crate::test_window::open(cx, |_, cx| {
+            cx.new(|_| TabHarness {
+                active: 0,
+                disabled_clicks: shared,
             })
-            .unwrap()
         });
         cx.update_window(handle, |_, window, cx| {
             for preference in [
@@ -376,8 +352,7 @@ mod tests {
 
                 // 键盘焦点独立于选中态：选中项获焦时保留 tonal 填充并绘出独立焦点环。
                 for _ in 0..4 {
-                    window.focus_next(cx);
-                    window.render_frame(cx);
+                    window.press("tab", cx);
                     if window.find("tab-window").focused() == Some(true) {
                         break;
                     }

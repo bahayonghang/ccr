@@ -187,7 +187,7 @@ mod tests {
     use super::*;
     use ccr_app::runtime::RuntimeOwner;
     use gpui_kit::{
-        TestAppContext, WindowOptions,
+        TestAppContext,
         test::{TestAppContextExt, TestWindowExt},
     };
     use std::time::Duration;
@@ -212,16 +212,13 @@ mod tests {
             archive_db: root.path().join("archive.db"),
             provider_home: root.path().join("home"),
         });
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut view = InsightsView::new(services, window, cx);
-                    view.open_product(InsightsPage::Usage, cx);
-                    view
-                })
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                let mut view = InsightsView::new(services, window, cx);
+                view.open_product(InsightsPage::Usage, cx);
+                view
             })
-            .unwrap()
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);

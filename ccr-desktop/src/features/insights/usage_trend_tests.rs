@@ -6,7 +6,7 @@ use ccr_app::runtime::RuntimeOwner;
 use ccr_usage::fixtures::{SeedBucket, create_projection_db, seed_bucket};
 use chrono::{Days, Local, NaiveDate};
 use gpui_kit::{
-    TestAppContext, WindowOptions,
+    TestAppContext,
     test::{TestAppContextExt, TestWindowExt},
 };
 use std::{path::Path, time::Duration};
@@ -71,19 +71,16 @@ async fn usage_trend_switches_metric_and_keeps_zero_and_gap_distinct(cx: &mut Te
             },
         ],
     );
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                crate::shell::Shell::new_with_preferences(
-                    services(&owner, root.path()),
-                    Ok(Default::default()),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            crate::shell::Shell::new_with_preferences(
+                services(&owner, root.path()),
+                Ok(Default::default()),
+                window,
+                cx,
+            )
         })
-        .unwrap()
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -204,16 +201,9 @@ async fn platform_usage_reaches_exact_dates_and_composition_from_the_same_report
             },
         ],
     );
-    let options = WindowOptions {
-        window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-            gpui_kit::point(px(0.), px(0.)),
-            gpui_kit::size(px(960.), px(640.)),
-        ))),
-        ..Default::default()
-    };
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(options, cx, |window, cx| {
+    cx.update(gpui_kit::init);
+    let (handle, _) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(960.), px(640.)), |window, cx| {
             cx.new(|cx| {
                 crate::shell::Shell::new_with_preferences(
                     services(&owner, root.path()),
@@ -222,9 +212,7 @@ async fn platform_usage_reaches_exact_dates_and_composition_from_the_same_report
                     cx,
                 )
             })
-        })
-        .unwrap()
-    });
+        });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("nav-codex", cx);

@@ -3,7 +3,7 @@ use super::*;
 use crate::runtime::{ConfigSource, mcp::FIXTURE_DIR};
 use ccr_app::runtime::{EnvironmentId, Platform, RuntimeOwner};
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{InputEvent, TestAppContext, WindowOptions};
+use gpui_kit::{InputEvent, TestAppContext};
 use std::{fs, time::Duration};
 
 #[gpui_kit::test]
@@ -23,27 +23,24 @@ async fn mcp_common_form_switches_http_to_stdio_without_stale_transport_type(
         registry: fixture.join("registry.toml"),
         delay: Duration::ZERO,
     };
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                McpEditor::new(
-                    Services::new(owner.handle(), source),
-                    RequestKey {
-                        environment: EnvironmentId::Local("fixture".into()),
-                        platform: Platform::Claude,
-                        generation: 0,
-                        request_id: 1,
-                    },
-                    McpTarget::ClaudeUser,
-                    EditMode::Edit,
-                    "transport",
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            McpEditor::new(
+                Services::new(owner.handle(), source),
+                RequestKey {
+                    environment: EnvironmentId::Local("fixture".into()),
+                    platform: Platform::Claude,
+                    generation: 0,
+                    request_id: 1,
+                },
+                McpTarget::ClaudeUser,
+                EditMode::Edit,
+                "transport",
+                window,
+                cx,
+            )
         })
-        .unwrap()
     });
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| !view.read(cx).busy)
         .await;
@@ -106,32 +103,21 @@ async fn mcp_common_form_validates_writes_http_and_retains_conflicting_private_d
         .path()
         .join(FIXTURE_DIR)
         .join("home/.codex/config.toml");
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                    gpui_kit::Bounds::centered(None, gpui_kit::size(px(1280.), px(800.)), cx),
-                )),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    McpEditor::new(
-                        services.clone(),
-                        key.clone(),
-                        McpTarget::Codex,
-                        EditMode::Add,
-                        "typed-http",
-                        window,
-                        cx,
-                    )
-                })
-            },
-        )
-        .unwrap()
-    });
+    cx.update(gpui_kit::init);
+    let (handle, view) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(1280.), px(800.)), |window, cx| {
+            cx.new(|cx| {
+                McpEditor::new(
+                    services.clone(),
+                    key.clone(),
+                    McpTarget::Codex,
+                    EditMode::Add,
+                    "typed-http",
+                    window,
+                    cx,
+                )
+            })
+        });
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| !view.read(cx).busy)
         .await;
     cx.run_until_parked();

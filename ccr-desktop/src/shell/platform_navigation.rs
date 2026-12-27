@@ -235,26 +235,23 @@ mod tests {
         cx.executor().allow_parking();
         let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
         let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-        let (handle, _) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(
-                        Services::new(
-                            owner.handle(),
-                            ConfigSource::Fixture {
-                                profiles: root.path().join("missing.toml"),
-                                registry: root.path().join("registry.toml"),
-                                delay: std::time::Duration::ZERO,
-                            },
-                        ),
-                        Ok(Default::default()),
-                        window,
-                        cx,
-                    )
-                })
+        cx.update(gpui_kit::init);
+        let (handle, _) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                Shell::new_with_preferences(
+                    Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("missing.toml"),
+                            registry: root.path().join("registry.toml"),
+                            delay: std::time::Duration::ZERO,
+                        },
+                    ),
+                    Ok(Default::default()),
+                    window,
+                    cx,
+                )
             })
-            .unwrap_or_else(|e| panic!("window: {e}"))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -306,25 +303,16 @@ mod tests {
         cx.executor().allow_parking();
         use crate::features::overview::dense_fixture::{Variant, build_in_tempdir};
         let (_root, owner, services, _) = build_in_tempdir(Variant::AllPlatforms);
-        let (handle, _) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(
-                gpui_kit::WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                        gpui_kit::point(px(0.), px(0.)),
-                        gpui_kit::size(px(1280.), px(1600.)),
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
-                    })
-                },
-            )
-            .unwrap_or_else(|e| panic!("window: {e}"))
-        });
+        cx.update(gpui_kit::init);
+        let (handle, _) = crate::test_window::open_sized(
+            cx,
+            gpui_kit::size(px(1280.), px(1600.)),
+            |window, cx| {
+                cx.new(|cx| {
+                    Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
+                })
+            },
+        );
         for (index, (row, nav, page)) in [
             (
                 "overview-platform-claude",
@@ -392,26 +380,23 @@ mod tests {
         cx.executor().allow_parking();
         let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
         let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-        let (handle, _) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(
-                        Services::new(
-                            owner.handle(),
-                            ConfigSource::Fixture {
-                                profiles: root.path().join("missing.toml"),
-                                registry: root.path().join("registry.toml"),
-                                delay: std::time::Duration::ZERO,
-                            },
-                        ),
-                        Ok(Default::default()),
-                        window,
-                        cx,
-                    )
-                })
+        cx.update(gpui_kit::init);
+        let (handle, _) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                Shell::new_with_preferences(
+                    Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("missing.toml"),
+                            registry: root.path().join("registry.toml"),
+                            delay: std::time::Duration::ZERO,
+                        },
+                    ),
+                    Ok(Default::default()),
+                    window,
+                    cx,
+                )
             })
-            .unwrap_or_else(|e| panic!("window: {e}"))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);

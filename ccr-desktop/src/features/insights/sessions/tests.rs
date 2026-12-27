@@ -15,10 +15,7 @@ use ccr_app::sessions::SessionPage;
 use ccr_db::database::repositories::usage_repo::{AgentSessionArchiveRow, UsageSourceState};
 use ccr_store::sessions::{AgentSessionAgentId, AgentSessionProviderStatus, ProviderAvailability};
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{
-    AnyWindowHandle, AppContext, Entity, SharedString, TestAppContext, WindowBounds, WindowOptions,
-    px, size,
-};
+use gpui_kit::{AnyWindowHandle, AppContext, Entity, SharedString, TestAppContext, px, size};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,16 +41,6 @@ fn empty_services(owner: &RuntimeOwner, root: &std::path::Path) -> Services {
     })
 }
 
-fn sized(width: f32, height: f32) -> WindowOptions {
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::new(
-            gpui_kit::point(px(0.), px(0.)),
-            size(px(width), px(height)),
-        ))),
-        ..Default::default()
-    }
-}
-
 fn open_view(
     cx: &mut TestAppContext,
     services: Services,
@@ -63,11 +50,9 @@ fn open_view(
     cx.update(|cx| {
         gpui_kit::init(cx);
         theme::init(cx);
-        let (handle, view) = gpui_kit::open_window(sized(width, height), cx, |window, cx| {
-            cx.new(|cx| InsightsView::new(services, window, cx))
-        })
-        .unwrap();
-        (handle, view)
+    });
+    crate::test_window::open_sized(cx, size(px(width), px(height)), |window, cx| {
+        cx.new(|cx| InsightsView::new(services, window, cx))
     })
 }
 
@@ -78,15 +63,13 @@ fn open_shell(
     width: f32,
     height: f32,
 ) -> (AnyWindowHandle, Entity<InsightsView>) {
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        let (handle, shell) = gpui_kit::open_window(sized(width, height), cx, |window, cx| {
+    cx.update(gpui_kit::init);
+    let (handle, shell) =
+        crate::test_window::open_sized(cx, size(px(width), px(height)), |window, cx| {
             cx.new(|cx| Shell::new_with_preferences(services, Ok(Default::default()), window, cx))
-        })
-        .unwrap();
-        let insights = shell.read(cx).insights_view();
-        (handle, insights)
-    })
+        });
+    let insights = cx.update(|cx| shell.read(cx).insights_view());
+    (handle, insights)
 }
 
 fn row(index: usize, title: &str) -> AgentSessionArchiveRow {
@@ -1030,15 +1013,12 @@ async fn open_shell_and_select_session(
     height: f32,
     archive_id: Option<&str>,
 ) -> (AnyWindowHandle, Entity<InsightsView>) {
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        let (handle, shell) = gpui_kit::open_window(sized(width, height), cx, |window, cx| {
+    cx.update(gpui_kit::init);
+    let (handle, shell) =
+        crate::test_window::open_sized(cx, size(px(width), px(height)), |window, cx| {
             cx.new(|cx| Shell::new_with_preferences(services, Ok(prefs), window, cx))
-        })
-        .unwrap();
-        let insights = shell.read(cx).insights_view();
-        (handle, insights)
-    });
+        });
+    let view = cx.update(|cx| shell.read(cx).insights_view());
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("nav-agent-sessions", cx);

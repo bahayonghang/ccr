@@ -123,14 +123,11 @@ mod tests {
     ) {
         use gpui_kit::AppContext as _;
         use gpui_kit::test::TestWindowExt;
-        let (handle, _) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::init(cx);
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |_, cx| {
-                cx.new(|_| DisabledAction)
-            })
-            .unwrap_or_else(|error| panic!("window: {error}"))
         });
+        let (handle, _) = crate::test_window::open(cx, |_, cx| cx.new(|_| DisabledAction));
         let tip_quads = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
             window.render_frame(cx);
             let layers = crate::theme::layers(cx);

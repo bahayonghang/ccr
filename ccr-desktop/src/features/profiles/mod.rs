@@ -1180,7 +1180,7 @@ mod tests {
     use gpui_kit::test::{TestAppContextExt, TestWindowExt};
     use gpui_kit::{
         InputEvent, InteractiveElement, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent,
-        MouseUpEvent, ParentElement, Render, Styled, TestAppContext, WindowOptions, div,
+        MouseUpEvent, ParentElement, Render, Styled, TestAppContext, div,
     };
     use std::time::Duration;
     fn selected(source: &ConfigSource) -> ConfigRow {
@@ -1241,24 +1241,21 @@ mod tests {
             .version;
         let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
         let services = Services::new(owner.handle(), source);
-        let (handle, host) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let tools = cx.new(|cx| {
-                        let mut tools = ProfileTools::new(services, window, cx);
-                        tools.target = Some(row);
-                        tools
-                    });
-                    let subscription = cx.observe(&tools, |_, _, cx| cx.notify());
-                    ConfirmationHost {
-                        tools,
-                        outside: cx.focus_handle(),
-                        _tools_subscription: subscription,
-                    }
-                })
+        cx.update(gpui_kit::init);
+        let (handle, host) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                let tools = cx.new(|cx| {
+                    let mut tools = ProfileTools::new(services, window, cx);
+                    tools.target = Some(row);
+                    tools
+                });
+                let subscription = cx.observe(&tools, |_, _, cx| cx.notify());
+                ConfirmationHost {
+                    tools,
+                    outside: cx.focus_handle(),
+                    _tools_subscription: subscription,
+                }
             })
-            .unwrap_or_else(|_| panic!("window"))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -1316,24 +1313,21 @@ mod tests {
         let row = selected(&source);
         let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
         let services = Services::new(owner.handle(), source);
-        let (handle, host) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let tools = cx.new(|cx| {
-                        let mut tools = ProfileTools::new(services, window, cx);
-                        tools.accept(&ProfileResult::Status { can_off: true }, cx);
-                        tools
-                    });
-                    let subscription = cx.observe(&tools, |_, _, cx| cx.notify());
-                    ConfirmationHost {
-                        tools,
-                        outside: cx.focus_handle(),
-                        _tools_subscription: subscription,
-                    }
-                })
+        cx.update(gpui_kit::init);
+        let (handle, host) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                let tools = cx.new(|cx| {
+                    let mut tools = ProfileTools::new(services, window, cx);
+                    tools.accept(&ProfileResult::Status { can_off: true }, cx);
+                    tools
+                });
+                let subscription = cx.observe(&tools, |_, _, cx| cx.notify());
+                ConfirmationHost {
+                    tools,
+                    outside: cx.focus_handle(),
+                    _tools_subscription: subscription,
+                }
             })
-            .unwrap_or_else(|_| panic!("window"))
         });
         let targeted = [
             "profile-edit",
@@ -1379,24 +1373,21 @@ mod tests {
         let row = selected(&source);
         let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
         let services = Services::new(owner.handle(), source);
-        let (handle, host) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let tools = cx.new(|cx| {
-                        let mut tools = ProfileTools::new(services, window, cx);
-                        tools.target = Some(row);
-                        tools
-                    });
-                    let subscription = cx.observe(&tools, |_, _, cx| cx.notify());
-                    ConfirmationHost {
-                        tools,
-                        outside: cx.focus_handle(),
-                        _tools_subscription: subscription,
-                    }
-                })
+        cx.update(gpui_kit::init);
+        let (handle, host) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                let tools = cx.new(|cx| {
+                    let mut tools = ProfileTools::new(services, window, cx);
+                    tools.target = Some(row);
+                    tools
+                });
+                let subscription = cx.observe(&tools, |_, _, cx| cx.notify());
+                ConfirmationHost {
+                    tools,
+                    outside: cx.focus_handle(),
+                    _tools_subscription: subscription,
+                }
             })
-            .unwrap_or_else(|_| panic!("window"))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -1434,25 +1425,22 @@ mod tests {
         let (_root, source) = fixture();
         let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
         let services = Services::new(owner.handle(), source);
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut tools = ProfileTools::new(services, window, cx);
-                    tools.platform = Platform::Grok;
-                    tools.accept(
-                        &ProfileResult::GrokUpdate {
-                            status: "rename_apply_failed",
-                            old_name: "old-grok".into(),
-                            new_name: "new-grok".into(),
-                        },
-                        cx,
-                    );
-                    tools.grok_force_delete = Some("old-grok".into());
-                    tools
-                })
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                let mut tools = ProfileTools::new(services, window, cx);
+                tools.platform = Platform::Grok;
+                tools.accept(
+                    &ProfileResult::GrokUpdate {
+                        status: "rename_apply_failed",
+                        old_name: "old-grok".into(),
+                        new_name: "new-grok".into(),
+                    },
+                    cx,
+                );
+                tools.grok_force_delete = Some("old-grok".into());
+                tools
             })
-            .unwrap_or_else(|_| panic!("window"))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -1487,24 +1475,21 @@ mod tests {
         let (_root, source) = fixture();
         let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
         let services = Services::new(owner.handle(), source);
-        let (handle, host) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let tools = cx.new(|cx| {
-                        let mut tools = ProfileTools::new(services, window, cx);
-                        tools.accept(&ProfileResult::Status { can_off: true }, cx);
-                        tools
-                    });
-                    let subscription = cx.observe(&tools, |_, _, cx| cx.notify());
-                    ConfirmationHost {
-                        tools,
-                        outside: cx.focus_handle(),
-                        _tools_subscription: subscription,
-                    }
-                })
+        cx.update(gpui_kit::init);
+        let (handle, host) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                let tools = cx.new(|cx| {
+                    let mut tools = ProfileTools::new(services, window, cx);
+                    tools.accept(&ProfileResult::Status { can_off: true }, cx);
+                    tools
+                });
+                let subscription = cx.observe(&tools, |_, _, cx| cx.notify());
+                ConfirmationHost {
+                    tools,
+                    outside: cx.focus_handle(),
+                    _tools_subscription: subscription,
+                }
             })
-            .unwrap_or_else(|_| panic!("window"))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -1625,16 +1610,13 @@ mod tests {
         let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
         let services = Services::new(owner.handle(), source.clone());
         let row = selected(&source);
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut view = ProfileTools::new(services, window, cx);
-                    view.target = Some(row);
-                    view
-                })
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                let mut view = ProfileTools::new(services, window, cx);
+                view.target = Some(row);
+                view
             })
-            .unwrap_or_else(|_| panic!("window"))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -1835,16 +1817,13 @@ mod tests {
         let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
         let services = Services::new(owner.handle(), source.clone());
         let row = selected(&source);
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut view = ProfileTools::new(services, window, cx);
-                    view.target = Some(row);
-                    view
-                })
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                let mut view = ProfileTools::new(services, window, cx);
+                view.target = Some(row);
+                view
             })
-            .unwrap_or_else(|_| panic!("window"))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -2141,16 +2120,13 @@ mod tests {
         let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
         let services = Services::new(owner.handle(), source.clone());
         let row = selected(&source);
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut view = ProfileTools::new(services, window, cx);
-                    view.target = Some(row);
-                    view
-                })
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                let mut view = ProfileTools::new(services, window, cx);
+                view.target = Some(row);
+                view
             })
-            .unwrap_or_else(|_| panic!("window"))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -2200,12 +2176,9 @@ mod tests {
             context(&source, ccr_config::Platform::Claude).unwrap_or_else(|_| panic!("context"));
         let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
         let services = Services::new(owner.handle(), source.clone());
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| ProfileTools::new(services, window, cx))
-            })
-            .unwrap_or_else(|_| panic!("window"))
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| ProfileTools::new(services, window, cx))
         });
         let incoming = "[gamma]\nmodel = 'gamma-model'\n[beta]\nmodel = 'incoming-model'\n";
         cx.update_window(handle, |_, window, cx| {
@@ -2330,12 +2303,9 @@ mod tests {
         let (_root, source) = fixture();
         let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
         let services = Services::new(owner.handle(), source);
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| ProfileTools::new(services, window, cx))
-            })
-            .unwrap_or_else(|_| panic!("window"))
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| ProfileTools::new(services, window, cx))
         });
         for platform_change in [false, true] {
             cx.update_window(handle, |_, window, cx| {

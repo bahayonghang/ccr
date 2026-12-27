@@ -8,6 +8,8 @@ pub mod probe;
 pub mod runtime;
 pub mod shell;
 pub mod system_settings;
+#[cfg(test)]
+mod test_window;
 pub mod theme;
 
 use ccr_app::runtime::{Completion, TaskEvent, TaskSubscription};
@@ -103,8 +105,9 @@ async fn open_app_window(
         gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| shell::Shell::build(services, Some(loaded), initial, window, cx))
         })
-        .map_err(|error| error.to_string())
     })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 /// Initialize GPUI Kit and the application theme for this process.
@@ -322,14 +325,19 @@ fn run_desktop(
                 Launch::Probe => {
                     material::init(cx);
                     let options = window_options(None, cx);
-                    if let Err(error) = gpui_kit::open_window(options, cx, |window, cx| {
+                    let opening = gpui_kit::open_window(options, cx, |window, cx| {
                         cx.new(|cx| probe::Probe::new(window, cx))
-                    }) {
-                        window_failed.store(true, std::sync::atomic::Ordering::Relaxed);
-                        eprintln!("Unable to open CCR Desktop (GPUI): {error}");
-                        cx.quit();
-                    }
-                    cx.activate(true);
+                    });
+                    cx.spawn(async move |cx| {
+                        if let Err(error) = opening.await {
+                            window_failed.store(true, std::sync::atomic::Ordering::Relaxed);
+                            eprintln!("Unable to open CCR Desktop (GPUI): {error}");
+                            cx.update(|cx| cx.quit());
+                        } else {
+                            cx.update(|cx| cx.activate(true));
+                        }
+                    })
+                    .detach();
                     return;
                 }
                 Launch::Window(pending) => *pending,

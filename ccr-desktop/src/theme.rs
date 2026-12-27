@@ -1668,10 +1668,10 @@ mod tests {
         }
 
         cx.update(gpui_kit::init);
-        let handle = cx.add_window(|_, _| FocusButton);
-        cx.update_window(*handle, |_, window, cx| {
-            window.render_frame(cx);
-            window.focus_next(cx);
+        let (handle, _) = crate::test_window::open(cx, |_, cx| cx.new(|_| FocusButton));
+        cx.update_window(handle, |_, window, cx| {
+            // Kit 按最后一次输入方式决定是否画环，直接移动焦点不算键盘输入。
+            window.press("tab", cx);
             for (preference, mode) in [
                 (Preference::Light, ThemeMode::Light),
                 (Preference::Dark, ThemeMode::Dark),

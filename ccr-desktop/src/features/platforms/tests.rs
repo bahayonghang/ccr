@@ -9,7 +9,6 @@ use ccr_core::core::BackupPolicy;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
 use gpui_kit::{
     InputEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, TestAppContext,
-    WindowOptions,
 };
 
 #[gpui_kit::test]
@@ -25,16 +24,13 @@ async fn configuration_sources_are_discoverable_and_managed_layers_stay_read_onl
     };
     let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
     let services = Services::new(owner.handle(), source);
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut view = PlatformsView::new(services, window, cx);
-                view.open(Platform::Claude, Surface::Settings, window, cx);
-                view
-            })
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let mut view = PlatformsView::new(services, window, cx);
+            view.open(Platform::Claude, Surface::Settings, window, cx);
+            view
         })
-        .unwrap_or_else(|_| panic!("window"))
     });
     cx.wait_for(handle, std::time::Duration::from_secs(10), |_, cx| {
         !view.read(cx).busy
@@ -130,18 +126,15 @@ async fn codex_api_account_requires_confirmation_and_clears_plaintext_after_comm
     };
     let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
     let services = Services::new(owner.handle(), source);
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut view = PlatformsView::new(services, window, cx);
-                view.platform = Platform::Codex;
-                view.surface = Surface::Auth;
-                view.load(cx);
-                view
-            })
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let mut view = PlatformsView::new(services, window, cx);
+            view.platform = Platform::Codex;
+            view.surface = Surface::Auth;
+            view.load(cx);
+            view
         })
-        .unwrap_or_else(|_| panic!("window"))
     });
     cx.wait_for(handle, std::time::Duration::from_secs(10), |_, cx| {
         view.read(cx).session.is_some()
@@ -306,24 +299,21 @@ fn confirmation_enters_after_callback_before_draw(cx: &mut TestAppContext) {
             delay: std::time::Duration::ZERO,
         },
     );
-    let (handle, host) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let view = cx.new(|cx| {
-                    let mut view = PlatformsView::new(services, window, cx);
-                    view.session = Some(session);
-                    view
-                });
-                let subscription = cx.observe(&view, |_, _, cx| cx.notify());
-                DecisionHost {
-                    view,
-                    outside: cx.focus_handle(),
-                    _subscription: subscription,
-                }
-            })
+    cx.update(gpui_kit::init);
+    let (handle, host) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let view = cx.new(|cx| {
+                let mut view = PlatformsView::new(services, window, cx);
+                view.session = Some(session);
+                view
+            });
+            let subscription = cx.observe(&view, |_, _, cx| cx.notify());
+            DecisionHost {
+                view,
+                outside: cx.focus_handle(),
+                _subscription: subscription,
+            }
         })
-        .unwrap_or_else(|_| panic!("window"))
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -425,16 +415,13 @@ async fn oauth_cancel_joins_fixture_cleanup_and_clears_callback_draft(cx: &mut T
     );
     let fixture = Arc::new(crate::runtime::platforms::AccountFixture::default());
     services.account_fixture = Some(fixture.clone());
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut view = PlatformsView::new(services, window, cx);
-                view.open(Platform::Codex, Surface::Auth, window, cx);
-                view
-            })
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let mut view = PlatformsView::new(services, window, cx);
+            view.open(Platform::Codex, Surface::Auth, window, cx);
+            view
         })
-        .unwrap_or_else(|_| panic!("window"))
     });
     use std::sync::atomic::Ordering::Relaxed;
     cx.wait_for(handle, std::time::Duration::from_secs(5), |_, cx| {
@@ -628,16 +615,13 @@ fn source_requires_acknowledgement_and_close_clears_secret_and_response_identity
             delay: std::time::Duration::ZERO,
         },
     );
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut view = PlatformsView::new(services, window, cx);
-                view.session = Some(session);
-                view
-            })
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let mut view = PlatformsView::new(services, window, cx);
+            view.session = Some(session);
+            view
         })
-        .unwrap_or_else(|_| panic!("window"))
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -719,21 +703,18 @@ async fn opencode_theme_catalog_updates_real_draft_and_preserves_other_fields(
             delay: std::time::Duration::ZERO,
         },
     );
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut view = PlatformsView::new(services, window, cx);
-                view.platform = Platform::OpenCode;
-                view.surface = Surface::Tui;
-                view.session = Some(session);
-                view.content.update(cx, |input, cx| {
-                    input.set_value(r#"{"mouse":false}"#, window, cx)
-                });
-                view
-            })
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let mut view = PlatformsView::new(services, window, cx);
+            view.platform = Platform::OpenCode;
+            view.surface = Surface::Tui;
+            view.session = Some(session);
+            view.content.update(cx, |input, cx| {
+                input.set_value(r#"{"mouse":false}"#, window, cx)
+            });
+            view
         })
-        .unwrap_or_else(|_| panic!("window"))
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -810,16 +791,13 @@ async fn account_actions_follow_the_selected_row_and_saving_ignores_selection(
             delay: std::time::Duration::ZERO,
         },
     );
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut view = PlatformsView::new(services, window, cx);
-                view.open(Platform::Codex, Surface::Auth, window, cx);
-                view
-            })
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let mut view = PlatformsView::new(services, window, cx);
+            view.open(Platform::Codex, Surface::Auth, window, cx);
+            view
         })
-        .unwrap_or_else(|_| panic!("window"))
     });
     cx.wait_for(handle, std::time::Duration::from_secs(10), |_, cx| {
         let view = view.read(cx);
@@ -1059,12 +1037,9 @@ fn settings_scope_groups_follow_each_platform_surface(cx: &mut TestAppContext) {
             delay: std::time::Duration::ZERO,
         },
     );
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| PlatformsView::new(services, window, cx))
-        })
-        .unwrap_or_else(|_| panic!("window"))
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| PlatformsView::new(services, window, cx))
     });
     let ready = || ProviderReport::Ready { hidden: 0 };
     // (平台, 页面, 文件, 供应商状态, [运行设置, 供应商目录, CCR 元数据], 配置来源开关)
@@ -1294,20 +1269,17 @@ fn embedded_opencode_keeps_a_reachable_tui_document_entry(cx: &mut TestAppContex
             delay: std::time::Duration::ZERO,
         },
     );
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut view = PlatformsView::new(services, window, cx);
-                // 外壳总是以 pinned 打开平台目的地，这正是隐藏 surfaces 行的条件。
-                view.open(Platform::OpenCode, Surface::Settings, window, cx);
-                view.session = Some(session);
-                // 这里只验证布局与入口可达；正在进行的读取请求会让按钮保持禁用。
-                view.busy = false;
-                view
-            })
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let mut view = PlatformsView::new(services, window, cx);
+            // 外壳总是以 pinned 打开平台目的地，这正是隐藏 surfaces 行的条件。
+            view.open(Platform::OpenCode, Surface::Settings, window, cx);
+            view.session = Some(session);
+            // 这里只验证布局与入口可达；正在进行的读取请求会让按钮保持禁用。
+            view.busy = false;
+            view
         })
-        .unwrap_or_else(|_| panic!("window"))
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1403,16 +1375,13 @@ async fn codex_manual_quota_targets_history_and_late_results_from_accounts(
         },
     );
     services.account_fixture = Some(fixture.clone());
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut v = PlatformsView::new(services, window, cx);
-                v.open(Platform::Codex, Surface::Auth, window, cx);
-                v
-            })
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let mut v = PlatformsView::new(services, window, cx);
+            v.open(Platform::Codex, Surface::Auth, window, cx);
+            v
         })
-        .unwrap()
     });
     cx.wait_for(handle, timeout, |_, cx| !view.read(cx).busy)
         .await;

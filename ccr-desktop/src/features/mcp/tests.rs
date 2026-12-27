@@ -6,7 +6,7 @@ use crate::runtime::mcp::FIXTURE_DIR;
 use crate::shell::Shell;
 use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{AppContext, TestAppContext, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AppContext, TestAppContext, px, size};
 use std::fs;
 use std::time::Duration;
 
@@ -26,30 +26,11 @@ fn open(
     owner: &RuntimeOwner,
     root: &std::path::Path,
 ) -> (gpui_kit::AnyWindowHandle, Entity<Shell>) {
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                    None,
-                    size(px(1280.), px(800.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(
-                        services(owner, root),
-                        Ok(Default::default()),
-                        window,
-                        cx,
-                    )
-                })
-            },
-        )
-        .unwrap()
+    cx.update(gpui_kit::init);
+    crate::test_window::open_sized(cx, size(px(1280.), px(800.)), |window, cx| {
+        cx.new(|cx| {
+            Shell::new_with_preferences(services(owner, root), Ok(Default::default()), window, cx)
+        })
     })
 }
 
@@ -497,31 +478,13 @@ fn open_at(
     width: f32,
     height: f32,
 ) -> gpui_kit::AnyWindowHandle {
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    gpui_kit::point(px(0.), px(0.)),
-                    size(px(width), px(height)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(
-                        services(owner, root),
-                        Ok(Default::default()),
-                        window,
-                        cx,
-                    )
-                })
-            },
-        )
-        .unwrap()
-        .0
+    cx.update(gpui_kit::init);
+    crate::test_window::open_sized(cx, size(px(width), px(height)), |window, cx| {
+        cx.new(|cx| {
+            Shell::new_with_preferences(services(owner, root), Ok(Default::default()), window, cx)
+        })
     })
+    .0
 }
 
 fn same_row(window: &gpui_kit::Window, left: &'static str, right: &'static str) {
@@ -908,12 +871,9 @@ fn inputs_carry_placeholders_that_follow_the_language(cx: &mut TestAppContext) {
     let owner = RuntimeOwner::new().unwrap();
     let root = tempfile::tempdir().unwrap();
     let services = services(&owner, root.path());
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| McpView::new(services, window, cx))
-        })
-        .unwrap()
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| McpView::new(services, window, cx))
     });
     let placeholders = |cx: &mut TestAppContext| {
         cx.update(|cx| {

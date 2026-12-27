@@ -3,7 +3,7 @@ use crate::locales::text;
 use gpui_kit::component::{
     ActiveTheme, WindowExt,
     button::{Button, ButtonVariants},
-    dialog::{Cancel, DialogAction, DialogClose, DialogEntrance, DialogFooter},
+    dialog::{Cancel, Confirm, DialogClose, DialogEntrance, DialogFooter},
 };
 use gpui_kit::{
     App, AppContext, InteractiveElement, KeyBinding, ParentElement, Styled, Window, div,
@@ -114,10 +114,17 @@ impl CloseGuard {
                                     .label(text(cx, "Keep working", "继续使用")),
                             ),
                         ))
-                        .child(div().track_focus(&quit_focus).tab_stop(false).child(DialogAction::new().child(
-                            Button::new("ok").label(text(cx, "Quit", "退出")).primary()
-                                .on_click(move |_, window, cx| window.focus(&clicked, cx)),
-                        ))),
+                        // Kit 的按钮自行消费 Enter；不能只靠父元素接收冒泡的鼠标点击。
+                        .child(
+                            Button::new("ok")
+                                .label(text(cx, "Quit", "退出"))
+                                .primary()
+                                .track_focus(&quit_focus)
+                                .on_click(move |_, window, cx| {
+                                    window.focus(&clicked, cx);
+                                    clicked.dispatch_action(&Confirm { secondary: false }, window, cx);
+                                }),
+                        ),
                 )
                 .bg(cx.theme().popover)
                 // 保留 Kit 对话框阴影与 scrim；不做整面透明度淡入淡出（默认 SlideDown 固定 250ms）。
@@ -125,7 +132,7 @@ impl CloseGuard {
                 .on_ok(move |_, window, cx| {
                     // A generic Enter can arrive while the modal root still has
                     // focus, before Cancel's first frame. That is a safe cancel.
-                    if confirmed.get() && permitted.contains_focused(window, cx) {
+                    if confirmed.get() && permitted.is_focused(window) {
                         accepted.set(true);
                         finish(window, cx);
                     }

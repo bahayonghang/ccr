@@ -1,7 +1,10 @@
 //! Kit headless interaction evidence; OS IME, accessibility and pixels are separate checks.
+#[path = "../src/test_window.rs"]
+mod test_window;
+
 use ccr_gpui::probe::Probe;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+use gpui_kit::{AppContext, TestAppContext};
 
 use ccr_app::runtime::{BLOCKING_CONCURRENCY, EnvironmentId, Platform, RequestKey, RuntimeOwner};
 use ccr_gpui::{
@@ -15,14 +18,8 @@ use std::{
 
 #[gpui_kit::test]
 fn input_retains_unicode_across_redraw_and_window_closes(cx: &mut TestAppContext) {
-    let handle = cx.update(|cx| {
-        gpui_kit::init(cx);
-        let (handle, _) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Probe::new(window, cx))
-        })
-        .unwrap_or_else(|error| panic!("test window: {error}"));
-        handle
-    });
+    cx.update(gpui_kit::init);
+    let handle = crate::test_window::open(cx, |window, cx| cx.new(|cx| Probe::new(window, cx))).0;
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("probe-input", cx);
@@ -76,21 +73,17 @@ fn pending_catalog_read_keeps_real_filter_interactive_and_close_reclaims_it(
         );
     }
     barrier.wait();
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        let services = Services::new(
-            executor.clone(),
-            ConfigSource::Fixture {
-                profiles: "never-read-before-cancel/profiles.toml".into(),
-                registry: "never-read-before-cancel/config.toml".into(),
-                delay: Duration::ZERO,
-            },
-        );
-        let (handle, view) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| ConfigurationApp::new(services, window, cx))
-        })
-        .unwrap_or_else(|error| panic!("test window: {error}"));
-        (handle, view)
+    cx.update(gpui_kit::init);
+    let services = Services::new(
+        executor.clone(),
+        ConfigSource::Fixture {
+            profiles: "never-read-before-cancel/profiles.toml".into(),
+            registry: "never-read-before-cancel/config.toml".into(),
+            delay: Duration::ZERO,
+        },
+    );
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| ConfigurationApp::new(services, window, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

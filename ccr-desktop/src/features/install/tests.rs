@@ -2,7 +2,7 @@ use super::*;
 use crate::runtime::install::tests::{fixture, key, wait_until};
 use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+use gpui_kit::{AppContext, TestAppContext};
 use std::sync::atomic::Ordering;
 
 #[gpui_kit::test]
@@ -12,12 +12,9 @@ fn install_confirmation_enters_cancel_escape_restores_focus_and_navigation_clear
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
     let (services, _, controls) = fixture(&owner);
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| InstallView::new(services, window, cx))
-        })
-        .unwrap_or_else(|_| panic!("window"))
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| InstallView::new(services, window, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -86,12 +83,9 @@ fn rendered_fixture_install_controls_never_probe_or_execute(cx: &mut TestAppCont
             delay: std::time::Duration::ZERO,
         },
     );
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| InstallView::new(services, window, cx))
-        })
-        .unwrap_or_else(|_| panic!("window"))
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| InstallView::new(services, window, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| this.refresh(cx));
@@ -120,12 +114,9 @@ fn rendered_return_observes_retained_running_attempt_without_restarting(cx: &mut
     let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
     let (services, id, controls) = fixture(&owner);
     let requests = InstallRequests::new(&services);
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| InstallView::new(services, window, cx))
-        })
-        .unwrap_or_else(|_| panic!("window"))
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| InstallView::new(services, window, cx))
     });
     let subscription = requests
         .execute(key(1), id, true)
@@ -157,12 +148,9 @@ async fn rendered_confirm_cancel_and_revisit_receive_terminal_after_cleanup(
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
     let (services, _, controls) = fixture(&owner);
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| InstallView::new(services, window, cx))
-        })
-        .unwrap_or_else(|_| panic!("window"))
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| InstallView::new(services, window, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

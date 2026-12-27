@@ -193,8 +193,11 @@ fn unrelated_job(cx: &mut TestAppContext, balance: bool) {
     });
     click(cx, "result-edit-measured");
     change_session(cx, h);
+    // 编辑时整份回执都被隐藏；重读后还要等焦点绑定转到结果行。
     wait(cx, h, |w| {
-        w.try_find("result-edit-measured").is_none()
+        w.try_find("checkin-result-measured")
+            .is_some_and(|row| row.focused().is_some())
+            && w.try_find("result-edit-measured").is_none()
             && w.try_find("checkin-all").is_some()
             && w.try_find("overview-fix-measured").is_some()
     });

@@ -16,7 +16,7 @@ use ccr_app::runtime::{
     Completion, EnvironmentId, Platform, RequestKey, RuntimeHandle, RuntimeOwner, TaskEvent,
 };
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{AppContext, TestAppContext, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AppContext, TestAppContext, px, size};
 use std::time::Duration;
 
 fn labels(window: &gpui_kit::Window) -> String {
@@ -274,38 +274,25 @@ async fn settings_shows_the_local_desktop_without_a_sample_distro(cx: &mut TestA
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|error| panic!("{error}"));
     let root = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                    None,
-                    size(px(1280.), px(900.)),
+    cx.update(gpui_kit::init);
+    let (handle, _) =
+        crate::test_window::open_sized(cx, size(px(1280.), px(900.)), |window, cx| {
+            cx.new(|cx| {
+                Shell::new_with_preferences(
+                    crate::runtime::Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("profiles.toml"),
+                            registry: root.path().join("registry.toml"),
+                            delay: Duration::ZERO,
+                        },
+                    ),
+                    Ok(Default::default()),
+                    window,
                     cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(
-                        crate::runtime::Services::new(
-                            owner.handle(),
-                            ConfigSource::Fixture {
-                                profiles: root.path().join("profiles.toml"),
-                                registry: root.path().join("registry.toml"),
-                                delay: Duration::ZERO,
-                            },
-                        ),
-                        Ok(Default::default()),
-                        window,
-                        cx,
-                    )
-                })
-            },
-        )
-        .unwrap_or_else(|error| panic!("{error}"))
-    });
+                )
+            })
+        });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("nav-settings", cx);
@@ -432,31 +419,18 @@ fn leaving_settings_suspends_the_in_flight_environment_read(cx: &mut TestAppCont
     let owner = RuntimeOwner::new().unwrap_or_else(|error| panic!("{error}"));
     let executor = owner.handle();
     let root = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
-    let (handle, shell) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                    None,
-                    size(px(1280.), px(900.)),
+    cx.update(gpui_kit::init);
+    let (handle, shell) =
+        crate::test_window::open_sized(cx, size(px(1280.), px(900.)), |window, cx| {
+            cx.new(|cx| {
+                Shell::new_with_preferences(
+                    held_services(&owner, root.path()),
+                    Ok(Default::default()),
+                    window,
                     cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(
-                        held_services(&owner, root.path()),
-                        Ok(Default::default()),
-                        window,
-                        cx,
-                    )
-                })
-            },
-        )
-        .unwrap_or_else(|error| panic!("{error}"))
-    });
+                )
+            })
+        });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("nav-settings", cx);
@@ -540,12 +514,9 @@ fn stale_environment_terminal_does_not_replace_the_visible_report(cx: &mut TestA
     let root = tempfile::tempdir().unwrap_or_else(|error| panic!("{error}"));
     let services = held_services(&owner, root.path());
     assert!(services.is_slow_fixture());
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |_window, cx| {
-            cx.new(|cx| super::EnvironmentView::new(services, cx))
-        })
-        .unwrap_or_else(|error| panic!("{error}"))
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |_window, cx| {
+        cx.new(|cx| super::EnvironmentView::new(services, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| {
@@ -834,12 +805,9 @@ fn switching_environment_keeps_cache_draft_and_job_apart(cx: &mut TestAppContext
             delay: Duration::ZERO,
         },
     );
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |_window, cx| {
-            cx.new(|cx| super::EnvironmentView::new(services, cx))
-        })
-        .unwrap_or_else(|error| panic!("{error}"))
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |_window, cx| {
+        cx.new(|cx| super::EnvironmentView::new(services, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| this.refresh(cx));

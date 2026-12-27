@@ -9,7 +9,7 @@ use crate::runtime::{Services, profiles::tests::fixture};
 use crate::theme::dark_mode::{Moment, Write, install_sink};
 use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+use gpui_kit::{AppContext, TestAppContext};
 use std::{cell::RefCell, rc::Rc};
 
 /// 一台满足 Mica 门槛的 Windows 11；各步只改动被测的系统条件。
@@ -47,18 +47,15 @@ fn settings_change_requeries_and_re_resolves_the_material_while_the_window_stays
         );
         material::use_fixed_system(host(false, false), cx);
     });
-    let (handle, shell) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Shell::new_with_preferences(
-                    Services::new(owner.handle(), source),
-                    Ok(DesktopPreferences::default()),
-                    window,
-                    cx,
-                )
-            })
+    let (handle, shell) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            Shell::new_with_preferences(
+                Services::new(owner.handle(), source),
+                Ok(DesktopPreferences::default()),
+                window,
+                cx,
+            )
         })
-        .unwrap()
     });
     cx.run_until_parked();
     let current = |cx: &mut TestAppContext| {

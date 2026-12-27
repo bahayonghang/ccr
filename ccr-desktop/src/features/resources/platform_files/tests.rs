@@ -3,7 +3,7 @@ use super::*;
 use crate::features::resources::ResourcesView;
 use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, size};
+use gpui_kit::{TestAppContext, size};
 use std::time::Duration;
 #[gpui_kit::test]
 async fn native_file_create_confirm_detach_and_conflict_preserve_original_source(
@@ -21,29 +21,18 @@ async fn native_file_create_confirm_detach_and_conflict_preserve_original_source
         },
     );
     let retained = services.clone();
-    let (handle, parent) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(crate::locales::Language::English);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1280.), px(1000.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    let mut view = ResourcesView::new(services, window, cx);
-                    view.platform = Platform::OpenCode;
-                    view
-                })
-            },
-        )
-        .unwrap()
     });
+    let (handle, parent) =
+        crate::test_window::open_sized(cx, size(px(1280.), px(1000.)), |window, cx| {
+            cx.new(|cx| {
+                let mut view = ResourcesView::new(services, window, cx);
+                view.platform = Platform::OpenCode;
+                view
+            })
+        });
     let view = cx.update(|cx| parent.read(cx).opencode.clone());
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

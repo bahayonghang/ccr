@@ -6,9 +6,7 @@ use ccr_app::{
     runtime::{RuntimeHandle, RuntimeOwner},
 };
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{
-    AppContext, Bounds, ScrollDelta, TestAppContext, WindowBounds, WindowOptions, point, size,
-};
+use gpui_kit::{AppContext, ScrollDelta, TestAppContext, point, size};
 use std::{sync::Arc, time::Duration};
 
 async fn result(
@@ -118,27 +116,14 @@ async fn connected_cli_controls_keep_paths_scoped_and_clear_on_error_and_navigat
         r#"{"fixture":1}"#,
     );
     transport.delay_cli(Duration::from_millis(100));
-    let (handle, _) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(crate::locales::Language::English);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1280.), px(800.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
-                })
-            },
-        )
-        .unwrap()
     });
+    let (handle, _) =
+        crate::test_window::open_sized(cx, size(px(1280.), px(800.)), |window, cx| {
+            cx.new(|cx| Shell::new_with_preferences(services, Ok(Default::default()), window, cx))
+        });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("nav-settings", cx);
@@ -348,12 +333,9 @@ fn late_cli_results_cannot_rebind_a_left_or_changed_host(cx: &mut TestAppContext
             delay: Duration::ZERO,
         },
     );
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| RemoteView::new(services, window, cx))
-        })
-        .unwrap()
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| RemoteView::new(services, window, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |view, cx| {

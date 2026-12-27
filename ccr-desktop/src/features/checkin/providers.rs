@@ -1375,7 +1375,7 @@ mod probe_tests {
     use ccr_app::runtime::RuntimeOwner;
     use ccr_db::database::repositories::checkin_repo;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{TestAppContext, WindowBounds, WindowOptions, size};
+    use gpui_kit::{TestAppContext, size};
     use std::time::Duration;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -1395,27 +1395,11 @@ mod probe_tests {
                 delay: Duration::ZERO,
             },
         );
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                        None,
-                        size(px(width), px(height)),
-                        cx,
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
-                    })
-                },
-            )
-            .unwrap()
-            .0
+        cx.update(gpui_kit::init);
+        crate::test_window::open_sized(cx, size(px(width), px(height)), |window, cx| {
+            cx.new(|cx| Shell::new_with_preferences(services, Ok(Default::default()), window, cx))
         })
+        .0
     }
 
     #[track_caller]

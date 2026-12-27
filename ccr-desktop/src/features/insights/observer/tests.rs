@@ -3,7 +3,7 @@ use super::*;
 use crate::runtime::ConfigSource;
 use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::{
-    TestAppContext, WindowOptions,
+    TestAppContext,
     test::{TestAppContextExt, TestWindowExt},
 };
 use std::time::Duration;
@@ -32,12 +32,9 @@ fn observer_renders_tables_by_default_and_keeps_raw_projection_advanced(cx: &mut
         ),
         subscription: Ok(None),
     };
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| ObserverView::new(requests, window, cx))
-        })
-        .unwrap()
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| ObserverView::new(requests, window, cx))
     });
     for (count, complete, expected) in [
         (0, true, "0"),
@@ -133,19 +130,11 @@ async fn observer_setup_confirmation_cancels_then_saves_without_a_usage_database
         },
     );
     let requests = InsightsRequests::new(&services);
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                crate::shell::Shell::new_with_preferences(
-                    services,
-                    Ok(Default::default()),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            crate::shell::Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
         })
-        .unwrap()
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

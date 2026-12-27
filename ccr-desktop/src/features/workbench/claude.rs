@@ -937,8 +937,8 @@ mod tests {
     ) {
         use crate::runtime::{ConfigSource, insights::InsightsPaths};
         use ccr_app::runtime::RuntimeOwner;
+        use gpui_kit::AppContext;
         use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-        use gpui_kit::{AppContext, WindowOptions};
         use std::time::Duration;
         cx.executor().allow_parking();
         let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
@@ -967,16 +967,13 @@ mod tests {
             archive_db: root.path().join("absent.db"),
             provider_home: root.path().join("home"),
         });
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|cx| {
-                    let mut view = WorkbenchView::new(services, cx);
-                    view.open(Platform::Claude, cx);
-                    view
-                })
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |_, cx| {
+            cx.new(|cx| {
+                let mut view = WorkbenchView::new(services, cx);
+                view.open(Platform::Claude, cx);
+                view
             })
-            .unwrap_or_else(|e| panic!("window: {e}"))
         });
         cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
             view.read(cx).claude_report.is_some()
@@ -1101,8 +1098,8 @@ mod tests {
     ) -> Vec<Option<String>> {
         use crate::runtime::{ConfigSource, insights::InsightsPaths};
         use ccr_app::runtime::RuntimeOwner;
+        use gpui_kit::AppContext;
         use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-        use gpui_kit::{AppContext, WindowOptions};
         use std::time::Duration;
         let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
         let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
@@ -1124,27 +1121,15 @@ mod tests {
                 .unwrap_or_else(|e| panic!("clock: {e}"))
                 .with_timezone(&chrono::Utc),
         );
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                        gpui_kit::point(px(0.), px(0.)),
-                        gpui_kit::size(px(1600.), px(2400.)),
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |_, cx| {
-                    cx.new(|cx| {
-                        let mut view = WorkbenchView::new(services, cx);
-                        view.load_claude(clock, cx);
-                        view
-                    })
-                },
-            )
-            .unwrap_or_else(|e| panic!("window: {e}"))
-        });
+        cx.update(gpui_kit::init);
+        let (handle, view) =
+            crate::test_window::open_sized(cx, gpui_kit::size(px(1600.), px(2400.)), |_, cx| {
+                cx.new(|cx| {
+                    let mut view = WorkbenchView::new(services, cx);
+                    view.load_claude(clock, cx);
+                    view
+                })
+            });
         cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
             view.read(cx).claude_report.is_some()
         })

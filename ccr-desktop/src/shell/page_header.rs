@@ -475,8 +475,8 @@ fn lens_tab(
     label: &'static str,
     cx: &mut Context<LensBar>,
     open: impl Fn(&mut LensBar, &mut Window, &mut Context<LensBar>) + 'static,
-) -> semantics::KeyboardRing {
-    semantics::keyboard_ring(semantics::tab(
+) -> Button {
+    semantics::tab(
         semantics::button(
             Button::new(id)
                 .label(label)
@@ -489,7 +489,7 @@ fn lens_tab(
         selected,
         false,
         cx,
-    ))
+    )
 }
 
 #[cfg(test)]
@@ -498,7 +498,7 @@ mod tests {
     use crate::runtime::{ConfigSource, Services};
     use ccr_app::runtime::RuntimeOwner;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+    use gpui_kit::{AppContext, TestAppContext};
     use std::time::Duration;
 
     #[gpui_kit::test]
@@ -527,26 +527,23 @@ mod tests {
             },
         )
         .unwrap_or_else(|e| panic!("fixture saved host: {e}"));
-        let (handle, shell) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(
-                        Services::new(
-                            owner.handle(),
-                            ConfigSource::Fixture {
-                                profiles: root.path().join("missing.toml"),
-                                registry: root.path().join("registry.toml"),
-                                delay: Duration::ZERO,
-                            },
-                        ),
-                        Ok(Default::default()),
-                        window,
-                        cx,
-                    )
-                })
+        cx.update(gpui_kit::init);
+        let (handle, shell) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                Shell::new_with_preferences(
+                    Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("missing.toml"),
+                            registry: root.path().join("registry.toml"),
+                            delay: Duration::ZERO,
+                        },
+                    ),
+                    Ok(Default::default()),
+                    window,
+                    cx,
+                )
             })
-            .unwrap_or_else(|e| panic!("window: {e}"))
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while !cx.update(|cx| shell.read(cx).remote.read(cx).hosts().len() == 1) {

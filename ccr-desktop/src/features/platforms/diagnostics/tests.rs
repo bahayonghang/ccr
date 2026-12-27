@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use gpui_kit::{
-    TestAppContext, WindowOptions,
+    TestAppContext,
     test::{TestAppContextExt, TestWindowExt},
 };
 use std::time::Duration;
@@ -32,16 +32,13 @@ async fn codex_auth_reviews_warn_without_blocking_and_cleanup_never_takes_unknow
             delay: Duration::ZERO,
         },
     );
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut view = PlatformsView::new(services, window, cx);
-                view.open(Platform::Codex, Surface::Auth, window, cx);
-                view
-            })
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let mut view = PlatformsView::new(services, window, cx);
+            view.open(Platform::Codex, Surface::Auth, window, cx);
+            view
         })
-        .unwrap()
     });
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| !view.read(cx).busy)
         .await;

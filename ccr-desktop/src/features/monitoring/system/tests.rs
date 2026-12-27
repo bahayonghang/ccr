@@ -3,7 +3,7 @@ use super::*;
 use crate::{features::monitoring::MonitoringView, runtime::ConfigSource};
 use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+use gpui_kit::{AppContext, TestAppContext};
 use std::time::Duration;
 
 fn synthetic() -> Report {
@@ -47,20 +47,11 @@ async fn explicit_system_controls_show_units_and_refuse_fixture_then_clear_stale
             delay: Duration::ZERO,
         },
     );
-    let (handle, parent) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                    gpui_kit::Bounds::centered(None, gpui_kit::size(px(1280.), px(800.)), cx),
-                )),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| MonitoringView::new(services, window, cx)),
-        )
-        .unwrap()
-    });
+    cx.update(gpui_kit::init);
+    let (handle, parent) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(1280.), px(800.)), |window, cx| {
+            cx.new(|cx| MonitoringView::new(services, window, cx))
+        });
     let view = cx.update(|cx| parent.read(cx).system.clone());
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

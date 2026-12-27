@@ -135,7 +135,7 @@ mod tests {
     use crate::runtime::{ConfigSource, profiles};
     use ccr_app::runtime::RuntimeOwner;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+    use gpui_kit::{AppContext, TestAppContext};
     use std::time::{Duration, Instant};
 
     #[gpui_kit::test]
@@ -166,16 +166,13 @@ mod tests {
             .unwrap();
         let owner = RuntimeOwner::new().unwrap();
         let services = Services::new(owner.handle(), source);
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|cx| {
-                    let mut view = WorkbenchView::new(services, cx);
-                    view.open(Platform::Grok, cx);
-                    view
-                })
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |_, cx| {
+            cx.new(|cx| {
+                let mut view = WorkbenchView::new(services, cx);
+                view.open(Platform::Grok, cx);
+                view
             })
-            .unwrap()
         });
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {

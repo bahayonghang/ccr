@@ -5,7 +5,7 @@ use crate::system_settings::{self, SettingsWatch};
 use crate::theme::{self, Preference};
 use gpui_kit::{
     AnyWindowHandle, AppContext, Context, Decorations, IntoElement, Render, TestAppContext, Window,
-    WindowOptions, div,
+    div,
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -41,16 +41,13 @@ fn recorder(cx: &mut TestAppContext) -> Log {
 }
 
 fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, gpui_kit::Entity<Harness>) {
-    cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Harness {
-                _sync: attach(window, cx),
-                settings: system_settings::watch(window, cx, |_, window, cx| {
-                    on_settings_change(window, cx)
-                }),
-            })
+    crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| Harness {
+            _sync: attach(window, cx),
+            settings: system_settings::watch(window, cx, |_, window, cx| {
+                on_settings_change(window, cx)
+            }),
         })
-        .unwrap()
     })
 }
 

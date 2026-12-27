@@ -9,7 +9,7 @@ use ccr_db::{
     models::checkin::{BalanceSnapshot, CheckinAccount, CheckinProvider},
 };
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{AppContext, TestAppContext, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AppContext, TestAppContext, px, size};
 use std::time::Duration;
 
 fn services(owner: &RuntimeOwner, root: &std::path::Path) -> Services {
@@ -95,25 +95,11 @@ fn open_preferences(
     height: f32,
     preferences: crate::runtime::preferences::DesktopPreferences,
 ) -> gpui_kit::AnyWindowHandle {
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(gpui_kit::Bounds::centered(
-                    None,
-                    size(px(width), px(height)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| Shell::new_with_preferences(services, Ok(preferences), window, cx))
-            },
-        )
-        .unwrap()
-        .0
+    cx.update(gpui_kit::init);
+    crate::test_window::open_sized(cx, size(px(width), px(height)), |window, cx| {
+        cx.new(|cx| Shell::new_with_preferences(services, Ok(preferences), window, cx))
     })
+    .0
 }
 
 #[path = "account_table_tests.rs"]

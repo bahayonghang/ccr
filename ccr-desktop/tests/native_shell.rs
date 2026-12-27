@@ -1,4 +1,7 @@
 //! Core rendered shell interactions. Native OS IME/UIA are separate evidence.
+#[path = "../src/test_window.rs"]
+mod test_window;
+
 use ccr_app::runtime::RuntimeOwner;
 use ccr_gpui::{
     locales::Language,
@@ -7,7 +10,7 @@ use ccr_gpui::{
 };
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::test::{TestAppContextExt, TestQueryExt, TestWindowExt};
-use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+use gpui_kit::{AppContext, TestAppContext};
 use std::time::{Duration, Instant};
 
 fn wait_for_environment(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) {
@@ -81,17 +84,16 @@ async fn font_controls_select_independent_families_and_sizes_and_restore_after_r
         registry: root.path().join("config.toml"),
         delay: Duration::ZERO,
     };
-    let (handle, _) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         // Headless text systems have no OS directory; seed only this test App.
         cx.set_global(ccr_gpui::theme::FontCatalog(vec![
             "Fixture Mono".into(),
             "Fixture UI".into(),
         ]));
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
-        })
-        .unwrap_or_else(|e| panic!("window: {e}"))
+    });
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
     });
     wait_for_environment(cx, handle);
     wait_for_preferences(cx, handle);
@@ -168,11 +170,8 @@ async fn font_controls_select_independent_families_and_sizes_and_restore_after_r
     .await;
     cx.update_window(handle, |_, window, _| window.remove_window())
         .unwrap_or_else(|e| panic!("close: {e}"));
-    let (reopened, _) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx))
-        })
-        .unwrap_or_else(|e| panic!("reopen: {e}"))
+    let (reopened, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx))
     });
     wait_for_preferences(cx, reopened);
     cx.update_window(reopened, |_, window, cx| {
@@ -235,17 +234,16 @@ async fn font_flyout_menu_keyboard_filters_chooses_and_returns_focus(cx: &mut Te
         registry: root.path().join("config.toml"),
         delay: Duration::ZERO,
     };
-    let (handle, _) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(ccr_gpui::theme::FontCatalog(vec![
             "Alpha Sans".into(),
             "Fixture Mono".into(),
             "Fixture UI".into(),
         ]));
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
-        })
-        .unwrap_or_else(|e| panic!("window: {e}"))
+    });
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
     });
     wait_for_environment(cx, handle);
     wait_for_preferences(cx, handle);
@@ -368,25 +366,22 @@ fn actual_theme_controls_keep_base_component_palette_and_language_in_sync(cx: &m
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Shell::new(
-                    Services::new(
-                        owner.handle(),
-                        ConfigSource::Fixture {
-                            profiles: root.path().join("profiles.toml"),
-                            registry: root.path().join("config.toml"),
-                            delay: Duration::ZERO,
-                        },
-                    ),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            Shell::new(
+                Services::new(
+                    owner.handle(),
+                    ConfigSource::Fixture {
+                        profiles: root.path().join("profiles.toml"),
+                        registry: root.path().join("config.toml"),
+                        delay: Duration::ZERO,
+                    },
+                ),
+                window,
+                cx,
+            )
         })
-        .unwrap_or_else(|e| panic!("window: {e}"))
     });
     wait_for_environment(cx, handle);
     wait_for_preferences(cx, handle);
@@ -529,25 +524,22 @@ fn f6_tab_navigation_does_not_intercept_search_editing(cx: &mut TestAppContext) 
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Shell::new(
-                    Services::new(
-                        owner.handle(),
-                        ConfigSource::Fixture {
-                            profiles: root.path().join("profiles.toml"),
-                            registry: root.path().join("config.toml"),
-                            delay: Duration::ZERO,
-                        },
-                    ),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            Shell::new(
+                Services::new(
+                    owner.handle(),
+                    ConfigSource::Fixture {
+                        profiles: root.path().join("profiles.toml"),
+                        registry: root.path().join("config.toml"),
+                        delay: Duration::ZERO,
+                    },
+                ),
+                window,
+                cx,
+            )
         })
-        .unwrap_or_else(|e| panic!("window: {e}"))
     });
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -667,25 +659,22 @@ fn navigation_clears_converter_plaintext_and_acknowledgement(cx: &mut TestAppCon
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|_| panic!("runtime"));
     let root = tempfile::tempdir().unwrap_or_else(|_| panic!("fixture"));
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Shell::new(
-                    Services::new(
-                        owner.handle(),
-                        ConfigSource::Fixture {
-                            profiles: root.path().join("profiles.toml"),
-                            registry: root.path().join("registry.toml"),
-                            delay: Duration::ZERO,
-                        },
-                    ),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            Shell::new(
+                Services::new(
+                    owner.handle(),
+                    ConfigSource::Fixture {
+                        profiles: root.path().join("profiles.toml"),
+                        registry: root.path().join("registry.toml"),
+                        delay: Duration::ZERO,
+                    },
+                ),
+                window,
+                cx,
+            )
         })
-        .unwrap_or_else(|_| panic!("window"))
     });
     wait_for_environment(cx, handle);
     cx.update_window(handle,|_,window,cx|{
@@ -721,25 +710,22 @@ fn mcp_manager_and_converter_embed_the_lens_on_their_heading_row(cx: &mut TestAp
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Shell::new(
-                    Services::new(
-                        owner.handle(),
-                        ConfigSource::Fixture {
-                            profiles: root.path().join("profiles.toml"),
-                            registry: root.path().join("registry.toml"),
-                            delay: Duration::ZERO,
-                        },
-                    ),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            Shell::new(
+                Services::new(
+                    owner.handle(),
+                    ConfigSource::Fixture {
+                        profiles: root.path().join("profiles.toml"),
+                        registry: root.path().join("registry.toml"),
+                        delay: Duration::ZERO,
+                    },
+                ),
+                window,
+                cx,
+            )
         })
-        .unwrap_or_else(|e| panic!("window: {e}"))
     });
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -794,39 +780,27 @@ fn sheet_keeps_its_start_corner_beside_a_transparent_sidebar(cx: &mut TestAppCon
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                    gpui_kit::Bounds::centered(
-                        None,
-                        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
-                        cx,
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open_sized(
+        cx,
+        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        |window, cx| {
+            cx.new(|cx| {
+                Shell::new(
+                    Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("profiles.toml"),
+                            registry: root.path().join("registry.toml"),
+                            delay: Duration::ZERO,
+                        },
                     ),
-                )),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    Shell::new(
-                        Services::new(
-                            owner.handle(),
-                            ConfigSource::Fixture {
-                                profiles: root.path().join("profiles.toml"),
-                                registry: root.path().join("registry.toml"),
-                                delay: Duration::ZERO,
-                            },
-                        ),
-                        window,
-                        cx,
-                    )
-                })
-            },
-        )
-        .unwrap_or_else(|e| panic!("window: {e}"))
-    });
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
     wait_for_environment(cx, handle);
     wait_for_preferences(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -908,25 +882,22 @@ fn overview_states_missing_usage_without_sample_numbers(cx: &mut TestAppContext)
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Shell::new(
-                    Services::new(
-                        owner.handle(),
-                        ConfigSource::Fixture {
-                            profiles: root.path().join("profiles.toml"),
-                            registry: root.path().join("config.toml"),
-                            delay: Duration::ZERO,
-                        },
-                    ),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            Shell::new(
+                Services::new(
+                    owner.handle(),
+                    ConfigSource::Fixture {
+                        profiles: root.path().join("profiles.toml"),
+                        registry: root.path().join("config.toml"),
+                        delay: Duration::ZERO,
+                    },
+                ),
+                window,
+                cx,
+            )
         })
-        .unwrap_or_else(|e| panic!("window: {e}"))
     });
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -1028,21 +999,12 @@ async fn usage_landing_shares_the_inclusive_thirty_day_report_across_entries(
         archive_db: root.path().join("archive.db"),
         provider_home: root.path().join("home"),
     });
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
-                    gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(services, window, cx)),
-        )
-        .unwrap_or_else(|e| panic!("window: {e}"))
-    });
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open_sized(
+        cx,
+        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        |window, cx| cx.new(|cx| Shell::new(services, window, cx)),
+    );
     wait_for_environment(cx, handle);
     for (navigation, title, cost, tokens, requests, days, changes) in [
         (
@@ -1209,21 +1171,12 @@ async fn usage_filters_keep_applied_dates_and_scope_during_rapid_navigation(
         archive_db: root.path().join("archive.db"),
         provider_home: root.path().join("home"),
     });
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
-                    gpui_kit::size(gpui_kit::px(960.), gpui_kit::px(640.)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(services, window, cx)),
-        )
-        .unwrap_or_else(|e| panic!("window: {e}"))
-    });
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open_sized(
+        cx,
+        gpui_kit::size(gpui_kit::px(960.), gpui_kit::px(640.)),
+        |window, cx| cx.new(|cx| Shell::new(services, window, cx)),
+    );
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -1375,21 +1328,12 @@ async fn usage_landing_distinguishes_missing_empty_and_pricing_states(cx: &mut T
         archive_db: root.path().join("archive.db"),
         provider_home: root.path().join("home"),
     });
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
-                    gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(services, window, cx)),
-        )
-        .unwrap_or_else(|e| panic!("window: {e}"))
-    });
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open_sized(
+        cx,
+        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        |window, cx| cx.new(|cx| Shell::new(services, window, cx)),
+    );
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.click("nav-usage", cx);
@@ -1542,20 +1486,11 @@ fn overview_layout_matches_the_real_shell_chrome(cx: &mut TestAppContext) {
             archive_db: root.path().join("missing-archive"),
             provider_home: root.path().join("home"),
         });
-        let (handle, _) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                        gpui_kit::point(px(0.), px(0.)),
-                        gpui_kit::size(px(width), px(height)),
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| Shell::new(services, window, cx)),
-            )
-            .unwrap_or_else(|e| panic!("window: {e}"))
-        });
+        let (handle, _) = crate::test_window::open_sized(
+            cx,
+            gpui_kit::size(px(width), px(height)),
+            |window, cx| cx.new(|cx| Shell::new(services, window, cx)),
+        );
         wait_for_environment(cx, handle);
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -1624,39 +1559,27 @@ fn workbench_navigation_exposes_thirteen_destinations(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                    gpui_kit::Bounds::centered(
-                        None,
-                        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
-                        cx,
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open_sized(
+        cx,
+        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        |window, cx| {
+            cx.new(|cx| {
+                Shell::new(
+                    Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("profiles.toml"),
+                            registry: root.path().join("config.toml"),
+                            delay: Duration::ZERO,
+                        },
                     ),
-                )),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    Shell::new(
-                        Services::new(
-                            owner.handle(),
-                            ConfigSource::Fixture {
-                                profiles: root.path().join("profiles.toml"),
-                                registry: root.path().join("config.toml"),
-                                delay: Duration::ZERO,
-                            },
-                        ),
-                        window,
-                        cx,
-                    )
-                })
-            },
-        )
-        .unwrap_or_else(|e| panic!("window: {e}"))
-    });
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2025,21 +1948,12 @@ fn narrow_codex_navigation_reveals_each_keyboard_selection(cx: &mut TestAppConte
         registry: root.path().join("registry.toml"),
         delay: Duration::ZERO,
     };
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
-                    gpui_kit::size(gpui_kit::px(960.), gpui_kit::px(640.)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx)),
-        )
-        .unwrap_or_else(|e| panic!("window: {e}"))
-    });
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open_sized(
+        cx,
+        gpui_kit::size(gpui_kit::px(960.), gpui_kit::px(640.)),
+        |window, cx| cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx)),
+    );
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2110,12 +2024,9 @@ async fn platform_workbench_is_default_and_scoped_navigation_keeps_platform(
         "codex-workbench",
         false,
     );
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx))
-        })
-        .unwrap_or_else(|e| panic!("window: {e}"))
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx))
     });
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -2247,12 +2158,9 @@ async fn platform_workbench_claude_partial_costs_recover_and_link_to_daily_repor
     let profile = "Claude 平台开发环境 · west coast integration workspace · shared team project · 复杂配置名称";
     seed_catalog(&source, ccr_config::Platform::Claude, profile, true);
     let services = Services::new(owner.handle(), source).with_insights_paths(paths);
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Shell::new(services, window, cx))
-        })
-        .unwrap_or_else(|e| panic!("window: {e}"))
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| Shell::new(services, window, cx))
     });
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -2372,24 +2280,12 @@ async fn profile_pages_show_only_their_catalog(cx: &mut TestAppContext) {
     let codex = context(&source, ccr_config::Platform::Codex).unwrap_or_else(|_| panic!("fixture"));
     write_fixture(&codex.instance().get_settings_path(), "[");
     let retry_source = source.clone();
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                    gpui_kit::Bounds::centered(
-                        None,
-                        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
-                        cx,
-                    ),
-                )),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx)),
-        )
-        .unwrap_or_else(|e| panic!("window: {e}"))
-    });
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open_sized(
+        cx,
+        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        |window, cx| cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx)),
+    );
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -2640,25 +2536,22 @@ async fn platform_routes_show_supported_local_status_without_secrets(cx: &mut Te
         (path, bytes)
     })
     .collect();
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Shell::new(
-                    Services::new(
-                        owner.handle(),
-                        ConfigSource::Fixture {
-                            profiles: root.path().join("profiles.toml"),
-                            registry: root.path().join("registry.toml"),
-                            delay: Duration::ZERO,
-                        },
-                    ),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            Shell::new(
+                Services::new(
+                    owner.handle(),
+                    ConfigSource::Fixture {
+                        profiles: root.path().join("profiles.toml"),
+                        registry: root.path().join("registry.toml"),
+                        delay: Duration::ZERO,
+                    },
+                ),
+                window,
+                cx,
+            )
         })
-        .unwrap_or_else(|e| panic!("window: {e}"))
     });
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -2982,21 +2875,12 @@ async fn selected_profile_is_independent_from_running_profile_and_dirty_navigati
         .snapshot()
         .unwrap_or_else(|_| panic!("revision"))
         .version;
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
-                    gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(1000.)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx)),
-        )
-        .unwrap_or_else(|e| panic!("window: {e}"))
-    });
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open_sized(
+        cx,
+        gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(1000.)),
+        |window, cx| cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx)),
+    );
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -3178,20 +3062,9 @@ fn platform_tab_focus_survives_crossing_the_wide_layout_breakpoint(cx: &mut Test
         delay: Duration::ZERO,
     };
     let size = |width: f32, height: f32| gpui_kit::size(gpui_kit::px(width), gpui_kit::px(height));
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
-                    size(2000., 1080.),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx)),
-        )
-        .unwrap_or_else(|e| panic!("window: {e}"))
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open_sized(cx, size(2000., 1080.), |window, cx| {
+        cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx))
     });
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -3332,21 +3205,12 @@ async fn usage_rankings_heatmap_and_records_share_scope_in_both_entries(cx: &mut
         archive_db: root.path().join("archive.db"),
         provider_home: root.path().join("home"),
     });
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
-                    gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(services, window, cx)),
-        )
-        .unwrap_or_else(|error| panic!("window: {error}"))
-    });
+    cx.update(gpui_kit::init);
+    let (handle, _) = crate::test_window::open_sized(
+        cx,
+        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        |window, cx| cx.new(|cx| Shell::new(services, window, cx)),
+    );
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| window.click("nav-usage", cx))
         .unwrap_or_else(|error| panic!("open Usage: {error}"));
@@ -3630,21 +3494,11 @@ fn scrolling_overview_keeps_cached_chrome_views_from_rerendering(cx: &mut TestAp
         archive_db: root.path().join("missing-archive"),
         provider_home: root.path().join("home"),
     });
-    let (handle, shell) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    point(px(0.), px(0.)),
-                    gpui_kit::size(px(1280.), px(800.)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(services, window, cx)),
-        )
-        .unwrap_or_else(|e| panic!("window: {e}"))
-    });
+    cx.update(gpui_kit::init);
+    let (handle, shell) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(1280.), px(800.)), |window, cx| {
+            cx.new(|cx| Shell::new(services, window, cx))
+        });
     wait_for_environment(cx, handle);
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
@@ -3807,36 +3661,24 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-    let (handle, shell) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    point(px(0.), px(0.)),
-                    gpui_kit::size(px(1280.), px(800.)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    Shell::new(
-                        Services::new(
-                            owner.handle(),
-                            ConfigSource::Fixture {
-                                profiles: root.path().join("profiles.toml"),
-                                registry: root.path().join("config.toml"),
-                                delay: Duration::ZERO,
-                            },
-                        ),
-                        window,
-                        cx,
-                    )
-                })
-            },
-        )
-        .unwrap_or_else(|e| panic!("window: {e}"))
-    });
+    cx.update(gpui_kit::init);
+    let (handle, shell) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(1280.), px(800.)), |window, cx| {
+            cx.new(|cx| {
+                Shell::new(
+                    Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("profiles.toml"),
+                            registry: root.path().join("config.toml"),
+                            delay: Duration::ZERO,
+                        },
+                    ),
+                    window,
+                    cx,
+                )
+            })
+        });
 
     // 启动初期环境尚未加载完成时侧栏底部应呈现加载文案，加载完成后重渲染并同步为 Local · Ready。
     let initial_count = cx
@@ -4058,7 +3900,7 @@ fn chrome_views_sync_after_destination_lens_environment_language_and_theme_chang
 fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairline(
     cx: &mut TestAppContext,
 ) {
-    use gpui_kit::{Bounds, ScrollDelta, point, px, size};
+    use gpui_kit::{ScrollDelta, point, px, size};
 
     // 标题 id、英文、中文、上一组末行、本组首行。
     const GROUPS: [(&str, &str, &str, &str, &str); 3] = [
@@ -4289,36 +4131,24 @@ fn sidebar_group_headings_align_with_icon_column_and_space_groups_without_hairli
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
 
     for (viewport_tag, width, height) in [("1280x800", 1280., 800.), ("960x640", 960., 640.)] {
-        let (handle, _) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(Bounds::new(
-                        point(px(0.), px(0.)),
-                        size(px(width), px(height)),
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        Shell::new(
-                            Services::new(
-                                owner.handle(),
-                                ConfigSource::Fixture {
-                                    profiles: root.path().join("profiles.toml"),
-                                    registry: root.path().join("config.toml"),
-                                    delay: Duration::ZERO,
-                                },
-                            ),
-                            window,
-                            cx,
-                        )
-                    })
-                },
-            )
-            .unwrap_or_else(|e| panic!("window {viewport_tag}: {e}"))
-        });
+        cx.update(gpui_kit::init);
+        let (handle, _) =
+            crate::test_window::open_sized(cx, size(px(width), px(height)), |window, cx| {
+                cx.new(|cx| {
+                    Shell::new(
+                        Services::new(
+                            owner.handle(),
+                            ConfigSource::Fixture {
+                                profiles: root.path().join("profiles.toml"),
+                                registry: root.path().join("config.toml"),
+                                delay: Duration::ZERO,
+                            },
+                        ),
+                        window,
+                        cx,
+                    )
+                })
+            });
         wait_for_environment(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             for preference in [
@@ -4420,7 +4250,7 @@ fn fully_shown(window: &gpui_kit::Window, id: &'static str) -> bool {
 fn sidebar_keeps_settings_visible_and_reveals_keyboard_focus_at_every_size(
     cx: &mut TestAppContext,
 ) {
-    use gpui_kit::{Bounds, ScrollDelta, point, px, size};
+    use gpui_kit::{ScrollDelta, point, px, size};
 
     cx.executor().allow_parking();
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
@@ -4434,35 +4264,23 @@ fn sidebar_keeps_settings_visible_and_reveals_keyboard_focus_at_every_size(
         (960., 640., 20, true),
     ] {
         let tag = format!("{width}x{height}@{ui_size}");
-        let (handle, _) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(Bounds::new(
-                        point(px(0.), px(0.)),
-                        size(px(width), px(height)),
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        Shell::new(
-                            Services::new(
-                                owner.handle(),
-                                ConfigSource::Fixture {
-                                    profiles: root.path().join("profiles.toml"),
-                                    registry: root.path().join("config.toml"),
-                                    delay: Duration::ZERO,
-                                },
-                            ),
-                            window,
-                            cx,
-                        )
-                    })
-                },
-            )
-            .unwrap_or_else(|e| panic!("window {tag}: {e}"))
-        });
+        let (handle, _) =
+            crate::test_window::open_sized(cx, size(px(width), px(height)), |window, cx| {
+                cx.new(|cx| {
+                    Shell::new(
+                        Services::new(
+                            owner.handle(),
+                            ConfigSource::Fixture {
+                                profiles: root.path().join("profiles.toml"),
+                                registry: root.path().join("config.toml"),
+                                delay: Duration::ZERO,
+                            },
+                        ),
+                        window,
+                        cx,
+                    )
+                })
+            });
         wait_for_environment(cx, handle);
         cx.update_window(handle, |_, window, cx| {
             ccr_gpui::theme::apply_typography(
@@ -4607,28 +4425,27 @@ fn rtl_system_locale_does_not_mirror_the_shell(cx: &mut TestAppContext) {
     assert_eq!(LayoutDirection::from_locale("ar-EG"), LayoutDirection::Rtl);
     let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
     let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-    let (handle, _) = cx.update(|cx| {
+    cx.update(|cx| {
         // 模拟 RTL 系统语言下 Base 已推导出的全局方向，再走应用自己的初始化。
         LayoutDirection::Rtl.set_global(cx);
         ccr_gpui::init_ui(cx);
         assert_eq!(LayoutDirection::global(cx), LayoutDirection::Ltr);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Shell::new(
-                    Services::new(
-                        owner.handle(),
-                        ConfigSource::Fixture {
-                            profiles: root.path().join("profiles.toml"),
-                            registry: root.path().join("config.toml"),
-                            delay: Duration::ZERO,
-                        },
-                    ),
-                    window,
-                    cx,
-                )
-            })
+    });
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            Shell::new(
+                Services::new(
+                    owner.handle(),
+                    ConfigSource::Fixture {
+                        profiles: root.path().join("profiles.toml"),
+                        registry: root.path().join("config.toml"),
+                        delay: Duration::ZERO,
+                    },
+                ),
+                window,
+                cx,
+            )
         })
-        .unwrap_or_else(|e| panic!("window: {e}"))
     });
     wait_for_environment(cx, handle);
     cx.update_window(handle, |_, window, cx| {
@@ -4673,7 +4490,7 @@ fn material_plan_drives_the_root_fill_and_keeps_kit_tokens_in_sync(cx: &mut Test
     // 外壳载入偏好时会按当前系统条件重新解析，因此固定系统条件而不是直接安装决定。
     for (plan, transparency_effects) in [(MaterialPlan::Opaque, false), (MaterialPlan::Mica, true)]
     {
-        let (handle, _) = cx.update(|cx| {
+        cx.update(|cx| {
             ccr_gpui::material::use_fixed_system(
                 SystemConditions {
                     platform: PlatformKind::Windows,
@@ -4687,34 +4504,27 @@ fn material_plan_drives_the_root_fill_and_keeps_kit_tokens_in_sync(cx: &mut Test
                 cx,
             );
             ccr_gpui::material::prepare(MaterialRequest::default(), cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                        gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
-                        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        Shell::new(
-                            Services::new(
-                                owner.handle(),
-                                ConfigSource::Fixture {
-                                    profiles: root.path().join("profiles.toml"),
-                                    registry: root.path().join("config.toml"),
-                                    delay: Duration::ZERO,
-                                },
-                            ),
-                            window,
-                            cx,
-                        )
-                    })
-                },
-            )
-            .unwrap_or_else(|e| panic!("window: {e}"))
         });
+        let (handle, _) = crate::test_window::open_sized(
+            cx,
+            gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+            |window, cx| {
+                cx.new(|cx| {
+                    Shell::new(
+                        Services::new(
+                            owner.handle(),
+                            ConfigSource::Fixture {
+                                profiles: root.path().join("profiles.toml"),
+                                registry: root.path().join("config.toml"),
+                                delay: Duration::ZERO,
+                            },
+                        ),
+                        window,
+                        cx,
+                    )
+                })
+            },
+        );
         wait_for_environment(cx, handle);
         wait_for_preferences(cx, handle);
         cx.update_window(handle, |_, window, cx| {
@@ -4853,37 +4663,30 @@ async fn transparency_choice_swaps_root_fill_and_token_chain_in_the_open_window(
         reduce_transparency: Some(!transparency_effects),
         reduce_motion: Some(false),
     };
-    let (handle, _) = cx.update(|cx| {
+    cx.update(|cx| {
         ccr_gpui::init_ui(cx);
         material::use_fixed_system(host(false, false), cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(0.)),
-                    gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    Shell::new(
-                        Services::new(
-                            owner.handle(),
-                            ConfigSource::Fixture {
-                                profiles: root.path().join("profiles.toml"),
-                                registry: root.path().join("config.toml"),
-                                delay: Duration::ZERO,
-                            },
-                        ),
-                        window,
-                        cx,
-                    )
-                })
-            },
-        )
-        .unwrap_or_else(|e| panic!("window: {e}"))
     });
+    let (handle, _) = crate::test_window::open_sized(
+        cx,
+        gpui_kit::size(gpui_kit::px(1280.), gpui_kit::px(800.)),
+        |window, cx| {
+            cx.new(|cx| {
+                Shell::new(
+                    Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("profiles.toml"),
+                            registry: root.path().join("config.toml"),
+                            delay: Duration::ZERO,
+                        },
+                    ),
+                    window,
+                    cx,
+                )
+            })
+        },
+    );
     wait_for_environment(cx, handle);
     wait_for_preferences(cx, handle);
     let solid = gpui_kit::Background::from(gpui_kit::Hsla::from(gpui_kit::rgb(0xf3f3f3)));

@@ -53,12 +53,9 @@ fn checkin_notifications_channel_fallback_and_activation(cx: &mut TestAppContext
         )
         .unwrap();
     let opened = Rc::new(RefCell::new(None));
-    let (h, shell) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-            cx.new(|cx| Shell::new_with_preferences(service.clone(), Ok(Default::default()), w, cx))
-        })
-        .unwrap()
+    cx.update(gpui_kit::init);
+    let (h, shell) = crate::test_window::open(cx, |w, cx| {
+        cx.new(|cx| Shell::new_with_preferences(service.clone(), Ok(Default::default()), w, cx))
     });
     cx.update_window(h, |_, w, cx| {
         shell.update(cx, |this, _| {

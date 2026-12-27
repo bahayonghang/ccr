@@ -6,7 +6,7 @@ use ccr_app::{
     sessions::SessionListRequest,
 };
 use gpui_kit::{
-    AppContext, TestAppContext, WindowOptions,
+    AppContext, TestAppContext,
     test::{TestAppContextExt, TestWindowExt},
 };
 use std::time::Duration;
@@ -23,13 +23,12 @@ async fn connected_session_entry_requires_explicit_capture_and_reuses_only_curre
     let f = runtime.block_on(Fixture::new());
     f.set(".codex/sessions/rollout.jsonl", r#"{"type":"response_item","payload":{"type":"message","role":"user","content":"fixture"}}"#);
     let before = f.transport.batches().len();
-    let (handle, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| InsightsView::new(f.services.clone(), window, cx))
-        })
-        .unwrap()
+    });
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| InsightsView::new(f.services.clone(), window, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |this, cx| {

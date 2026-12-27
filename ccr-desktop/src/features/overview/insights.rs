@@ -9,7 +9,7 @@ use crate::{
     locales::text,
     shell::{
         badge, page_header,
-        semantics::{self, KeyboardRing, NamedText},
+        semantics::{self, NamedText},
     },
     theme,
 };
@@ -194,8 +194,8 @@ fn scope_tab(
     selected: bool,
     select: impl Fn(&mut OverviewView) + 'static,
     cx: &mut Context<OverviewView>,
-) -> KeyboardRing {
-    semantics::keyboard_ring(semantics::tab(
+) -> Button {
+    semantics::tab(
         semantics::button(
             Button::new(id)
                 .label(label)
@@ -211,7 +211,7 @@ fn scope_tab(
         selected,
         false,
         cx,
-    ))
+    )
 }
 
 fn panel_header(title: &'static str, scope: Option<&'static str>, tabs: Div, cx: &App) -> Div {

@@ -5,9 +5,7 @@ use crate::{
 };
 use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{
-    AppContext, Bounds, ElementId, TestAppContext, Window, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{AppContext, ElementId, TestAppContext, Window, px, size};
 use std::{
     fs,
     time::{Duration, Instant},
@@ -105,26 +103,11 @@ fn shell_claude_resources_write_confirm_conflict_and_keep_private_fields(cx: &mu
     let source = root.path().join("desktop-resource-fixture/home/.claude");
     fs::create_dir_all(&source).unwrap();
     fs::write(source.join("settings.json"), r#"{"env":{"KEEP":"private"},"plugins":[{"name":"fixture-plugin","id":"fixture","version":"1","config":{"token":"resource-secret"},"unknown":7}]}"#).unwrap();
-    let (handle, _) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1280.), px(1000.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
-                })
-            },
-        )
-        .unwrap()
-    });
+    cx.update(gpui_kit::init);
+    let (handle, _) =
+        crate::test_window::open_sized(cx, size(px(1280.), px(1000.)), |window, cx| {
+            cx.new(|cx| Shell::new_with_preferences(services, Ok(Default::default()), window, cx))
+        });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("nav-claude-code", cx);

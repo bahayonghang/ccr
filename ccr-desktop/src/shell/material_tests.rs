@@ -11,8 +11,8 @@ use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext, Hsla, Pixels, Point, Rgba, TestAppContext, Window,
-    WindowOptions, point, px, size,
+    AnyWindowHandle, App, AppContext, Hsla, Pixels, Point, Rgba, TestAppContext, Window, point, px,
+    size,
 };
 
 /// Windows 11 主机；高对比度开启时材质解析器强制实色。
@@ -86,28 +86,25 @@ pub(super) fn open_shell(
     root: &std::path::Path,
 ) -> AnyWindowHandle {
     cx.executor().allow_parking();
-    cx.update(|cx| {
-        crate::init_ui(cx);
-        let (handle, _) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Shell::new_with_preferences(
-                    Services::new(
-                        owner.handle(),
-                        ConfigSource::Fixture {
-                            profiles: root.join("missing.toml"),
-                            registry: root.join("registry.toml"),
-                            delay: std::time::Duration::ZERO,
-                        },
-                    ),
-                    Ok(Default::default()),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(crate::init_ui);
+    crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            Shell::new_with_preferences(
+                Services::new(
+                    owner.handle(),
+                    ConfigSource::Fixture {
+                        profiles: root.join("missing.toml"),
+                        registry: root.join("registry.toml"),
+                        delay: std::time::Duration::ZERO,
+                    },
+                ),
+                Ok(Default::default()),
+                window,
+                cx,
+            )
         })
-        .unwrap_or_else(|e| panic!("window: {e}"));
-        handle
     })
+    .0
 }
 
 /// 应用主题与系统条件，返回解析出的材质。

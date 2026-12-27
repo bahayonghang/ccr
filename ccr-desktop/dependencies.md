@@ -1,3 +1,26 @@
+# GPUI Kit 1.1.0 and D-Bus security
+
+`gpui-kit =1.1.0` keeps the `gpui-pre` feature name but selects official GPUI
+0.3.0. Its Windows backend requires `windows` 0.62 and `accesskit_windows`
+0.34. Use the existing 0.34.0 UIA close-race fix from before #325, not the
+0.35 adapter for the older Kit. The independent Rust 1.100.1 pin is unchanged.
+
+Linux Secret Service and notifications use the fixed `zbus` 6.9.0. The AT-SPI
+and portal dependencies still require 5.x. Until they migrate or a fixed 5.x
+is [released upstream](https://github.com/z-galaxy/zbus/issues/2264), the desktop
+workspace patches **only** 5.19.0 with the library sources from the MIT-licensed
+[registry archive](https://crates.io/crates/zbus/5.19.0) (SHA-256
+`5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907`).
+The manifest omits upstream test, example and bench targets and their development
+dependencies. The [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724)
+backport consumes extensions, rejects reserved code zero and masks unknown flag
+bits. `cargo audit` does not check local path packages. Run `cargo test --locked
+--test zbus_header -- --skip export_bindings` here to exercise the decoder, not
+just the lockfile. Remove the patch and test-only dependency once the normal
+Linux graph uses only patched registry versions.
+
+## Historical dependency decisions
+
 # Direct dependency decision — 2026-10-17
 
 > The Kit version, features and MSRV below were superseded on 2026-12-07; see

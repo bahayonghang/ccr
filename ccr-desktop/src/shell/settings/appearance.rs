@@ -1499,10 +1499,7 @@ mod tests {
     use crate::runtime::{Services, profiles::tests::fixture};
     use ccr_app::runtime::RuntimeOwner;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{
-        AppContext, Bounds, Entity, InputEvent, TestAppContext, WindowBounds, WindowOptions, point,
-        size,
-    };
+    use gpui_kit::{AppContext, Entity, InputEvent, TestAppContext, point, size};
 
     fn win11_system() -> SystemConditions {
         SystemConditions {
@@ -1536,7 +1533,7 @@ mod tests {
         cx.executor().allow_parking();
         let (root, source) = fixture();
         let owner = RuntimeOwner::new().unwrap();
-        let (handle, shell) = cx.update(|cx| {
+        cx.update(|cx| {
             crate::init_ui(cx);
             material::use_fixed_system(system, cx);
             material::prepare(prefs.material_request(), cx);
@@ -1544,28 +1541,18 @@ mod tests {
                 "Fixture Mono".into(),
                 "Fixture UI".into(),
             ]));
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        point(px(0.), px(0.)),
-                        size(px(1280.), px(900.)),
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        Shell::new_with_preferences(
-                            Services::new(owner.handle(), source),
-                            Ok(prefs),
-                            window,
-                            cx,
-                        )
-                    })
-                },
-            )
-            .unwrap()
         });
+        let (handle, shell) =
+            crate::test_window::open_sized(cx, size(px(1280.), px(900.)), |window, cx| {
+                cx.new(|cx| {
+                    Shell::new_with_preferences(
+                        Services::new(owner.handle(), source),
+                        Ok(prefs),
+                        window,
+                        cx,
+                    )
+                })
+            });
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);

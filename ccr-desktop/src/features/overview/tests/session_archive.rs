@@ -451,20 +451,12 @@ fn local_services(owner: &RuntimeOwner, root: &Path) -> Services {
 }
 
 fn open_shell(cx: &mut TestAppContext, services: Services) -> AnyWindowHandle {
-    cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                crate::shell::Shell::new_with_preferences(
-                    services,
-                    Ok(Default::default()),
-                    window,
-                    cx,
-                )
-            })
+    crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            crate::shell::Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
         })
-        .unwrap_or_else(|e| panic!("shell: {e}"))
-        .0
     })
+    .0
 }
 
 #[gpui_kit::test]

@@ -3,8 +3,8 @@ use super::*;
 use crate::runtime::ConfigSource;
 use ccr_app::runtime::RuntimeOwner;
 use ccr_cli::application::platform_roots::PlatformRoots;
+use gpui_kit::TestAppContext;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{TestAppContext, WindowOptions};
 use std::{fs, time::Duration};
 
 #[gpui_kit::test]
@@ -48,25 +48,17 @@ async fn ordinary_settings_forms_write_dirty_fields_keep_conflicts_and_clear(
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, original).unwrap();
         let services = Services::new(owner.handle(), source.clone());
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                        gpui_kit::Bounds::centered(None, gpui_kit::size(px(1280.), px(800.)), cx),
-                    )),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        let mut view = PlatformsView::new(services, window, cx);
-                        view.open(platform, Surface::Settings, window, cx);
-                        view
-                    })
-                },
-            )
-            .unwrap()
-        });
+        let (handle, view) = crate::test_window::open_sized(
+            cx,
+            gpui_kit::size(px(1280.), px(800.)),
+            |window, cx| {
+                cx.new(|cx| {
+                    let mut view = PlatformsView::new(services, window, cx);
+                    view.open(platform, Surface::Settings, window, cx);
+                    view
+                })
+            },
+        );
         cx.wait_for(handle, Duration::from_secs(10), |_, cx| !view.read(cx).busy)
             .await;
         let id = if platform == Platform::Grok {
@@ -173,27 +165,16 @@ async fn provider_common_fields_keep_stored_keys_and_metadata_omissions(cx: &mut
         registry: fixture.join("registry.toml"),
         delay: Duration::ZERO,
     };
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                    gpui_kit::Bounds::centered(None, gpui_kit::size(px(1280.), px(800.)), cx),
-                )),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    let mut view =
-                        PlatformsView::new(Services::new(owner.handle(), source), window, cx);
-                    view.open(Platform::Codex, Surface::Providers, window, cx);
-                    view
-                })
-            },
-        )
-        .unwrap()
-    });
+    cx.update(gpui_kit::init);
+    let (handle, view) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(1280.), px(800.)), |window, cx| {
+            cx.new(|cx| {
+                let mut view =
+                    PlatformsView::new(Services::new(owner.handle(), source), window, cx);
+                view.open(Platform::Codex, Surface::Providers, window, cx);
+                view
+            })
+        });
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| !view.read(cx).busy)
         .await;
     cx.run_until_parked();

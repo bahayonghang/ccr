@@ -3,7 +3,7 @@ use super::*;
 use crate::runtime::resources::codex_agents::Outcome;
 use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, size};
+use gpui_kit::{TestAppContext, size};
 use std::time::Duration;
 
 #[gpui_kit::test]
@@ -20,23 +20,14 @@ async fn native_create_conflict_and_detached_result_preserve_agent_draft(cx: &mu
         },
     );
     let retained = services.clone();
-    let (handle, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(crate::locales::Language::English);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1280.), px(1000.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| CodexAgentsView::new(services, window, cx)),
-        )
-        .unwrap()
     });
+    let (handle, view) =
+        crate::test_window::open_sized(cx, size(px(1280.), px(1000.)), |window, cx| {
+            cx.new(|cx| CodexAgentsView::new(services, window, cx))
+        });
     view.update(cx, |v, cx| v.activate(cx));
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| !view.read(cx).busy)
         .await;

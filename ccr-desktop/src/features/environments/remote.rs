@@ -1227,7 +1227,7 @@ mod tests {
     use super::*;
     use ccr_app::{environments::ssh::Workspace, runtime::RuntimeOwner};
     use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-    use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, size};
+    use gpui_kit::{TestAppContext, size};
     use std::{sync::Arc, time::Duration};
 
     #[gpui_kit::test]
@@ -1254,23 +1254,14 @@ mod tests {
             .ssh
             .set(ssh.clone())
             .unwrap_or_else(|_| panic!("owner set"));
-        let (handle, view) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(crate::locales::Language::English);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        size(px(1200.), px(1800.)),
-                        cx,
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| RemoteView::new(services, window, cx)),
-            )
-            .unwrap()
         });
+        let (handle, view) =
+            crate::test_window::open_sized(cx, size(px(1200.), px(1800.)), |window, cx| {
+                cx.new(|cx| RemoteView::new(services, window, cx))
+            });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("ssh-add-host", cx);
@@ -1389,23 +1380,14 @@ mod tests {
             .ssh
             .set(ssh)
             .unwrap_or_else(|_| panic!("owner set"));
-        let (handle, view) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_global(crate::locales::Language::English);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        size(px(1200.), px(1800.)),
-                        cx,
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| RemoteView::new(services, window, cx)),
-            )
-            .unwrap()
         });
+        let (handle, view) =
+            crate::test_window::open_sized(cx, size(px(1200.), px(1800.)), |window, cx| {
+                cx.new(|cx| RemoteView::new(services, window, cx))
+            });
         cx.update_window(handle, |_, window, cx| {
             view.update(cx, |this, cx| this.refresh(cx));
             window.render_frame(cx);

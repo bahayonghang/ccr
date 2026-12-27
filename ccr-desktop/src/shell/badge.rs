@@ -263,7 +263,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         AnyWindowHandle, AppContext, ClickEvent, Context, Entity, FocusHandle, IntoElement, Render,
-        TestAppContext, Window, WindowOptions,
+        TestAppContext, Window,
     };
     use std::{cell::Cell, rc::Rc};
 
@@ -336,16 +336,15 @@ mod tests {
     fn open(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Harness>, Clicks) {
         let clicks = Clicks::default();
         let shared = clicks.clone();
-        let (handle, view) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             theme::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|cx| Harness {
-                    clicks: shared,
-                    focus: cx.focus_handle(),
-                })
+        });
+        let (handle, view) = crate::test_window::open(cx, |_, cx| {
+            cx.new(|cx| Harness {
+                clicks: shared,
+                focus: cx.focus_handle(),
             })
-            .unwrap()
         });
         (handle, view, clicks)
     }
@@ -471,16 +470,15 @@ mod tests {
     fn filter_chip_tonal_selection_keeps_width_stable_and_omits_shadow(cx: &mut TestAppContext) {
         let disabled_clicks = Rc::new(Cell::new(0));
         let shared = disabled_clicks.clone();
-        let (handle, _) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             theme::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|_| ChipToggleHarness {
-                    selected: false,
-                    disabled_clicks: shared,
-                })
+        });
+        let (handle, _) = crate::test_window::open(cx, |_, cx| {
+            cx.new(|_| ChipToggleHarness {
+                selected: false,
+                disabled_clicks: shared,
             })
-            .unwrap()
         });
         cx.update_window(handle, |_, window, cx| {
             for preference in [theme::Preference::Light, theme::Preference::Dark] {

@@ -34,19 +34,13 @@ fn focused(window: &Window, id: &'static str) -> bool {
 async fn open_shell(stage: &Stage, cx: &mut TestAppContext) -> AnyWindowHandle {
     ccr_usage::fixtures::create_projection_db(&stage.root.path().join("missing-usage"));
     let services = stage.services();
-    let (handle, _) = cx.update(|cx| {
+    cx.update(|cx| {
         theme::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                crate::shell::Shell::new_with_preferences(
-                    services,
-                    Ok(Default::default()),
-                    window,
-                    cx,
-                )
-            })
+    });
+    let (handle, _) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            crate::shell::Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
         })
-        .unwrap_or_else(|e| panic!("shell: {e}"))
     });
     cx.update_window(handle, |_, window, _| window.activate_window())
         .unwrap_or_else(|e| panic!("activate: {e}"));

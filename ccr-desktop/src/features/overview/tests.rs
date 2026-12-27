@@ -23,7 +23,7 @@ use ccr_app::{
 use ccr_usage::{InsightsDay, InsightsTally, RecordedCost, UsagePeriodSummary};
 use chrono::NaiveDate;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Entity, Pixels, SharedString, Size, TestAppContext, WindowOptions,
+    AnyWindowHandle, AppContext, Entity, Pixels, SharedString, Size, TestAppContext,
     test::{TestAppContextExt, TestWindowExt},
 };
 use std::{sync::Arc, time::Duration};
@@ -80,19 +80,8 @@ impl Stage {
         width: f32,
         height: f32,
     ) -> (AnyWindowHandle, Entity<OverviewView>) {
-        cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                        gpui_kit::point(px(0.), px(0.)),
-                        gpui_kit::size(px(width), px(height)),
-                    ))),
-                    ..WindowOptions::default()
-                },
-                cx,
-                |_, cx| cx.new(|cx| OverviewView::new(services, cx)),
-            )
-            .unwrap_or_else(|e| panic!("overview window: {e}"))
+        crate::test_window::open_sized(cx, gpui_kit::size(px(width), px(height)), |_, cx| {
+            cx.new(|cx| OverviewView::new(services, cx))
         })
     }
 }
@@ -1586,22 +1575,14 @@ async fn overview_ranges_keep_the_shown_totals_and_preserve_exact_metrics(cx: &m
         archive_db: root.path().join("missing-archive"),
         provider_home: root.path().join("home"),
     });
-    let (handle, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         theme::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                    gpui_kit::point(px(0.), px(0.)),
-                    gpui_kit::size(px(1280.), px(800.)),
-                ))),
-                ..WindowOptions::default()
-            },
-            cx,
-            |_, cx| cx.new(|cx| OverviewView::new(services, cx)),
-        )
-        .unwrap_or_else(|e| panic!("overview window: {e}"))
     });
+    let (handle, view) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(1280.), px(800.)), |_, cx| {
+            cx.new(|cx| OverviewView::new(services, cx))
+        });
     cx.update_window(handle, |_, window, _| window.activate_window())
         .unwrap_or_else(|e| panic!("activate overview: {e}"));
     cx.run_until_parked();
@@ -2387,28 +2368,16 @@ impl Stage {
         height: f32,
     ) -> (AnyWindowHandle, Entity<OverviewView>) {
         let services = self.services();
-        cx.update(|cx| {
-            let mut overview_entity: Option<Entity<OverviewView>> = None;
-            let (handle, _) = gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::new(
-                        gpui_kit::point(px(0.), px(0.)),
-                        gpui_kit::size(px(width), px(height)),
-                    ))),
-                    ..WindowOptions::default()
-                },
-                cx,
-                |_, cx| {
-                    let overview = cx.new(|cx| OverviewView::new(services, cx));
-                    overview_entity = Some(overview.clone());
-                    cx.new(|_| ShellFramedOverview { overview })
-                },
-            )
-            .unwrap_or_else(|e| panic!("framed overview window: {e}"));
-            let overview = overview_entity
-                .unwrap_or_else(|| panic!("framed overview entity was not constructed"));
-            (handle, overview)
-        })
+        let mut overview_entity: Option<Entity<OverviewView>> = None;
+        let (handle, _) =
+            crate::test_window::open_sized(cx, gpui_kit::size(px(width), px(height)), |_, cx| {
+                let overview = cx.new(|cx| OverviewView::new(services, cx));
+                overview_entity = Some(overview.clone());
+                cx.new(|_| ShellFramedOverview { overview })
+            });
+        let overview =
+            overview_entity.unwrap_or_else(|| panic!("framed overview entity was not constructed"));
+        (handle, overview)
     }
 }
 

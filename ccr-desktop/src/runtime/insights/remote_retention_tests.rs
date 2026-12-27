@@ -5,7 +5,7 @@ use ccr_app::runtime::Platform;
 use ccr_app::sessions::refresh::RefreshIssue;
 use ccr_store::sessions::AgentSessionAgentId;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Entity, TestAppContext, WindowOptions, point, px,
+    AnyWindowHandle, AppContext, Entity, TestAppContext, point, px,
     test::{TestAppContextExt, TestWindowExt},
 };
 use std::time::Duration;
@@ -63,13 +63,12 @@ async fn open_remote_detail(
 ) -> (AnyWindowHandle, Entity<InsightsView>, String) {
     cx.executor().allow_parking();
     f.set(ROLLOUT, TASK);
-    let (handle, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| InsightsView::new(f.services.clone(), window, cx))
-        })
-        .unwrap()
+    });
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| InsightsView::new(f.services.clone(), window, cx))
     });
     let before = f.transport.io_started();
     cx.update_window(handle, |_, window, cx| {

@@ -3,11 +3,7 @@ use super::{
     Node, OverviewLink, OverviewView, card,
     model::{KpiBandModel, KpiCellModel, KpiDirection, KpiNoteModel},
 };
-use crate::{
-    locales::text,
-    shell::semantics::{self, NamedText},
-    theme,
-};
+use crate::{locales::text, shell::semantics::NamedText, theme};
 use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
     ActiveTheme, Icon, IconName, Sizable,
@@ -167,14 +163,14 @@ fn note(note: &KpiNoteModel, sessions_focus: &FocusHandle, cx: &mut Context<Over
         .font_features(theme::tabular_figures())
         .child(note.text.clone());
     if let Some(label) = note.sessions_link {
-        return element.child(semantics::keyboard_ring(
+        return element.child(
             Button::new("overview-open-sessions")
                 .track_focus(sessions_focus)
                 .label(label)
                 .link()
                 .xsmall()
                 .on_click(cx.listener(|this, _, _, cx| this.open(OverviewLink::Sessions, cx))),
-        ));
+        );
     }
     let Some(change) = &note.change else {
         return element;

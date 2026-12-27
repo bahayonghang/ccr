@@ -4,9 +4,7 @@ use super::Shell;
 use crate::runtime::{Services, profiles::tests::fixture};
 use ccr_app::runtime::{Completion, EnvironmentId, Platform, RequestKey, RuntimeOwner};
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{
-    AppContext, Bounds, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, px, size,
-};
+use gpui_kit::{AppContext, TestAppContext, VisualTestContext, px, size};
 use std::{
     sync::mpsc,
     time::{Duration, Instant},
@@ -90,11 +88,8 @@ fn quit_action_and_saved_preferences_share_the_window_close_policy(cx: &mut Test
     let owner = RuntimeOwner::new().unwrap();
     cx.update(gpui_kit::init);
     for reopened in [false, true] {
-        let (handle, shell) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
-            })
-            .unwrap()
+        let (handle, shell) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -392,12 +387,9 @@ async fn preference_retry_recovers_the_failed_read_or_write(cx: &mut TestAppCont
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"{broken").unwrap();
     let owner = RuntimeOwner::new().unwrap();
-    let (handle, shell) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx))
-        })
-        .unwrap()
+    cx.update(gpui_kit::init);
+    let (handle, shell) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| Shell::new(Services::new(owner.handle(), source), window, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -519,27 +511,14 @@ fn close_request_requires_confirmation_and_cancel_preserves_window(cx: &mut Test
             crate::locales::Language::English => ("Keep working", "Quit"),
             crate::locales::Language::Chinese => ("继续使用", "退出"),
         };
-        let (handle, _) = cx.update(|cx| {
+        cx.update(|cx| {
             gpui_kit::init(cx);
             cx.set_reduce_motion(true);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        size(px(1280.), px(800.)),
-                        cx,
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| {
-                    cx.new(|cx| {
-                        Shell::new(Services::new(owner.handle(), source.clone()), window, cx)
-                    })
-                },
-            )
-            .unwrap()
         });
+        let (handle, _) =
+            crate::test_window::open_sized(cx, size(px(1280.), px(800.)), |window, cx| {
+                cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
+            });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("nav-settings", cx);
@@ -660,25 +639,14 @@ fn cancelling_close_preserves_nested_profile_confirmation_draft_and_running_job(
     let revision = context.manager().snapshot().unwrap().version;
     let mut owner = ShutdownOnDrop(Some(RuntimeOwner::new().unwrap()));
     let executor = owner.0.as_ref().unwrap().handle();
-    let (handle, _) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1280.), px(800.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| Shell::new(Services::new(executor.clone(), source), window, cx))
-            },
-        )
-        .unwrap()
     });
+    let (handle, _) =
+        crate::test_window::open_sized(cx, size(px(1280.), px(800.)), |window, cx| {
+            cx.new(|cx| Shell::new(Services::new(executor.clone(), source), window, cx))
+        });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("nav-claude-code", cx);
@@ -785,11 +753,8 @@ fn quit_dialog_opens_without_an_opacity_fade_over_the_scrim(cx: &mut TestAppCont
     let (_root, source) = fixture();
     let owner = RuntimeOwner::new().unwrap();
     cx.update(gpui_kit::init);
-    let (handle, _shell) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
-        })
-        .unwrap()
+    let (handle, _shell) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);

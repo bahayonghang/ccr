@@ -13,6 +13,8 @@ resolver = "3"
 
 [patch.crates-io]
 accesskit_windows = { path = "vendor/accesskit_windows" }
+# Linux 无障碍和门户仍依赖 5.x；保留 6.x 的注册表解析。
+zbus = { path = "vendor/zbus" }
 
 [[bin]]
 name = "ccr-gpui"
@@ -39,23 +41,23 @@ ccr-store = { path = "../crates/ccr-store" }
 ccr-sync = { path = "../crates/ccr-sync" }
 ccr-usage = { path = "../crates/ccr-usage" }
 ccr-types = { path = "../crates/ccr-types" }
-chrono = "=0.4.45"
+chrono = "=0.4.46"
 dirs = "=7.0.0"
 rusqlite = { version = "=0.43.0", features = ["bundled", "functions"] }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 sha2 = "=0.11.3"
 sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
-tokio = { version = "=1.54.1", features = ["rt", "sync", "time", "macros"] }
+tokio = { version = "=1.55.0", features = ["rt", "sync", "time", "macros"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
 toml = "=1.2.3"
 ccr-db = { path = "../crates/ccr-db" }
 ccr-core = { path = "../crates/ccr-core" }
 ccr-skills = { path = "../crates/ccr-skills" }
-gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
 
 # Documented system queries for the window material (RtlGetVersion,
 # SPI_GETHIGHCONTRAST, UISettings.AdvancedEffectsEnabled). Same 0.62.2 family as
-# gpui-pre-windows; never a second `windows` version in the Windows build graph.
+# gpui_platform_windows; never a second `windows` version in the Windows build graph.
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "=0.62.2", default-features = false, features = [
     "Wdk_System_SystemServices",
@@ -79,7 +81,7 @@ raw-window-handle = "=0.6.2"
 
 # macOS accessibility & accent queries (NSWorkspace reduce-transparency /
 # increase-contrast / reduce-motion, NSColor.controlAccentColor). Reuses the
-# exact 0.3.2 version already locked by gpui-pre-macos 0.3.15.
+# exact 0.3.2 version already locked by gpui_platform_apple.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
     "NSAccessibility",
@@ -90,13 +92,15 @@ objc2-app-kit = { version = "=0.3.2", default-features = false, features = [
 ] }
 
 [dev-dependencies]
+# 在所有宿主平台验证实际的 5.x 消息解码器。
+zbus = { version = "=5.19.0", default-features = false, features = ["async-io"] }
 ccr-checkin = { path = "../crates/ccr-checkin", features = ["test-support"] }
 ccr-sync = { path = "../crates/ccr-sync", features = ["test-support"] }
 ccr-app = { path = "../crates/ccr-app", features = ["test-fixtures"] }
 ccr-cli = { path = "../crates/ccr-cli", features = ["test-support"] }
 ccr-usage = { path = "../crates/ccr-usage", features = ["test-fixtures"] }
 tempfile = "=3.27.0"
-gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11", "test-support"] }
+gpui-kit = { version = "=1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11", "test-support"] }
 
 [build-dependencies]
 embed-resource = "=3.0.12"

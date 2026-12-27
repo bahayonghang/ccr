@@ -828,7 +828,7 @@ pub fn expander_sub_row(
 mod tests {
     use super::*;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, Render, TestAppContext, WindowOptions};
+    use gpui_kit::{AppContext, Render, TestAppContext};
 
     struct PrimitivesHarness {
         dropdown: DropdownState,
@@ -985,13 +985,8 @@ mod tests {
     fn dropdown_keyboard_nav_focus_return_switch_and_expander_isolation_work(
         cx: &mut TestAppContext,
     ) {
-        let (handle, view) = cx.update(|cx| {
-            crate::init_ui(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(PrimitivesHarness::new)
-            })
-            .unwrap()
-        });
+        cx.update(crate::init_ui);
+        let (handle, view) = crate::test_window::open(cx, |_, cx| cx.new(PrimitivesHarness::new));
 
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);

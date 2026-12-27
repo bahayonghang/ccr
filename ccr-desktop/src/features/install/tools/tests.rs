@@ -2,7 +2,7 @@
 use super::*;
 use crate::runtime::ConfigSource;
 use ccr_app::runtime::RuntimeOwner;
-use gpui_kit::{TestAppContext, WindowOptions, test::TestWindowExt};
+use gpui_kit::{TestAppContext, test::TestWindowExt};
 #[gpui_kit::test]
 async fn tool_update_review_can_be_cancelled_and_fixture_controls_do_not_launch(
     cx: &mut TestAppContext,
@@ -19,13 +19,9 @@ async fn tool_update_review_can_be_cancelled_and_fixture_controls_do_not_launch(
             delay: std::time::Duration::ZERO,
         },
     );
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-            cx.new(|cx| ToolsView::new(&services, cx))
-        })
-        .unwrap()
-    });
+    cx.update(gpui_kit::init);
+    let (handle, view) =
+        crate::test_window::open(cx, |_, cx| cx.new(|cx| ToolsView::new(&services, cx)));
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("tools-versions", cx);

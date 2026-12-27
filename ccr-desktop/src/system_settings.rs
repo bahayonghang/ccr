@@ -181,15 +181,12 @@ mod tests {
     }
 
     fn open(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<Counter>) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(gpui_kit::WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| Counter {
-                    watch: watch(window, cx, |counter: &mut Counter, _, _| counter.runs += 1),
-                    runs: 0,
-                })
+        cx.update(gpui_kit::init);
+        crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| Counter {
+                watch: watch(window, cx, |counter: &mut Counter, _, _| counter.runs += 1),
+                runs: 0,
             })
-            .unwrap()
         })
     }
 

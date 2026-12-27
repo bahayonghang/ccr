@@ -795,7 +795,7 @@ mod tests {
         effective_os_build, plan_transition, resolve, window_background_for_platform,
         with_diagnostics,
     };
-    use gpui_kit::{AppContext, TestAppContext, WindowBackgroundAppearance, WindowOptions};
+    use gpui_kit::{AppContext, TestAppContext, WindowBackgroundAppearance};
     use std::{cell::RefCell, rc::Rc};
 
     fn win11() -> SystemConditions {
@@ -1259,7 +1259,7 @@ mod tests {
     fn refresh_executes_dwm_clear_and_corner_restore_on_transitions(cx: &mut TestAppContext) {
         let ops: Rc<RefCell<Vec<DwmOp>>> = Rc::default();
         let sink = ops.clone();
-        let handle = cx.update(|cx| {
+        cx.update(|cx| {
             crate::init_ui(cx);
             super::use_fixed_system(win11(), cx);
             dwm::install_dwm_sink(
@@ -1276,12 +1276,8 @@ mod tests {
                 },
                 cx,
             );
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| {
-                cx.new(|_| gpui_kit::Empty)
-            })
-            .unwrap_or_else(|e| panic!("window: {e}"))
-            .0
         });
+        let handle = crate::test_window::open(cx, |_, cx| cx.new(|_| gpui_kit::Empty)).0;
         cx.update_window(handle, |_, window, cx| {
             // Mica -> SolidInstantMica: no DWM clear needed.
             let d = super::refresh(

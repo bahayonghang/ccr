@@ -5,7 +5,7 @@ use super::super::{
     plot::{PlotLayout, plot},
 };
 use super::*;
-use gpui_kit::{Background, Bounds, Point};
+use gpui_kit::{Background, Bounds};
 
 const MAX_BAR_WIDTH: f32 = 48.;
 
@@ -464,26 +464,13 @@ fn one_report_redraws_consistently_at_every_size(cx: &mut TestAppContext) {
     ]);
     let model = Arc::new(OverviewReadModel::build(&report, Language::English, ""));
     let extent = |width, height| gpui_kit::size(px(width), px(height));
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(gpui_kit::WindowBounds::Windowed(Bounds::new(
-                    Point::default(),
-                    extent(1600., 1000.),
-                ))),
-                ..WindowOptions::default()
-            },
-            cx,
-            |_, cx| {
-                cx.new(|_| Sized {
-                    model: Arc::clone(&model),
-                    tooltip: HoverTooltipController::default(),
-                    plot: extent(400., 232.),
-                    trend: extent(200., 46.),
-                })
-            },
-        )
-        .unwrap_or_else(|e| panic!("sized window: {e}"))
+    let (handle, view) = crate::test_window::open_sized(cx, extent(1600., 1000.), |_, cx| {
+        cx.new(|_| Sized {
+            model: Arc::clone(&model),
+            tooltip: HoverTooltipController::default(),
+            plot: extent(400., 232.),
+            trend: extent(200., 46.),
+        })
     });
     let mut heights = Vec::new();
     for (plot, row) in [

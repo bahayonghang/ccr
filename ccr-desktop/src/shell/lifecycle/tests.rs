@@ -2,7 +2,7 @@
 use super::*;
 use crate::runtime::{Services, preferences::DesktopPreferences, profiles::tests::fixture};
 use ccr_app::runtime::RuntimeOwner;
-use gpui_kit::{AppContext, TestAppContext, VisualTestContext, WindowOptions, test::TestWindowExt};
+use gpui_kit::{AppContext, TestAppContext, VisualTestContext, test::TestWindowExt};
 use std::{
     cell::Cell,
     rc::Rc,
@@ -197,33 +197,20 @@ fn open_lifecycle_window(
     tempfile::TempDir,
     RuntimeOwner,
 ) {
-    use gpui_kit::{Bounds, WindowBounds, point, px, size};
+    use gpui_kit::{px, size};
     cx.executor().allow_parking();
     let (root, source) = fixture();
     let owner = RuntimeOwner::new().unwrap();
-    let (handle, shell) = cx.update(|cx| {
-        crate::init_ui(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.), px(0.)),
-                    size(px(960.), px(640.)),
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |w, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(
-                        Services::new(owner.handle(), source),
-                        Ok(DesktopPreferences::default()),
-                        w,
-                        cx,
-                    )
-                })
-            },
-        )
-        .unwrap()
+    cx.update(crate::init_ui);
+    let (handle, shell) = crate::test_window::open_sized(cx, size(px(960.), px(640.)), |w, cx| {
+        cx.new(|cx| {
+            Shell::new_with_preferences(
+                Services::new(owner.handle(), source),
+                Ok(DesktopPreferences::default()),
+                w,
+                cx,
+            )
+        })
     });
     (handle, shell, root, owner)
 }
@@ -810,23 +797,22 @@ fn hiding_preserves_work_and_explicit_tray_quit_drains_in_flight_work(cx: &mut T
     let (_root, source) = fixture();
     let owner = RuntimeOwner::new().unwrap();
     let runtime = owner.handle();
-    let (handle, shell) = cx.update(|cx| {
+    cx.update(|cx| {
         crate::init_ui(cx);
         crate::install_shutdown(cx, runtime.clone());
-        gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-            cx.new(|cx| {
-                Shell::new_with_preferences(
-                    Services::new(runtime.clone(), source),
-                    Ok(DesktopPreferences {
-                        confirm_quit: false,
-                        ..Default::default()
-                    }),
-                    w,
-                    cx,
-                )
-            })
+    });
+    let (handle, shell) = crate::test_window::open(cx, |w, cx| {
+        cx.new(|cx| {
+            Shell::new_with_preferences(
+                Services::new(runtime.clone(), source),
+                Ok(DesktopPreferences {
+                    confirm_quit: false,
+                    ..Default::default()
+                }),
+                w,
+                cx,
+            )
         })
-        .unwrap()
     });
     let tray = Rc::new(FakeTray::default());
     tray.ready.set(true);

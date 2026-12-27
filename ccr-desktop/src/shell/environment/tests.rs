@@ -5,7 +5,7 @@ use ccr_app::{
     runtime::RuntimeOwner,
 };
 use gpui_kit::test::{TestAppContextExt, TestWindowExt};
-use gpui_kit::{Bounds, SharedString, TestAppContext, WindowBounds, WindowOptions, size};
+use gpui_kit::{SharedString, TestAppContext, size};
 use std::{sync::Arc, time::Duration};
 
 #[gpui_kit::test]
@@ -255,21 +255,9 @@ impl Fixture {
         .unwrap();
     }
     fn open(&self, cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<Shell>) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                        None,
-                        size(px(1280.), px(800.)),
-                        cx,
-                    ))),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| Shell::new(self.services.clone(), window, cx)),
-            )
-            .unwrap()
+        cx.update(gpui_kit::init);
+        crate::test_window::open_sized(cx, size(px(1280.), px(800.)), |window, cx| {
+            cx.new(|cx| Shell::new(self.services.clone(), window, cx))
         })
     }
 }
@@ -1934,19 +1922,16 @@ async fn settings_host_selection_waits_for_delayed_preference_resolution(cx: &mu
     fixture.preferences(true);
     fixture.transport.fail("agent");
     let before = std::fs::read(fixture.root.path().join("desktop-gpui/preferences.json")).unwrap();
-    let (handle, shell) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                Shell::new_with_preferences(
-                    fixture.services.clone(),
-                    Err(crate::runtime::preferences::PreferencesError::Storage),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, shell) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            Shell::new_with_preferences(
+                fixture.services.clone(),
+                Err(crate::runtime::preferences::PreferencesError::Storage),
+                window,
+                cx,
+            )
         })
-        .unwrap()
     });
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
         shell.read(cx).remote.read(cx).hosts().len() == 1
@@ -2045,22 +2030,11 @@ async fn long_host_name_keeps_status_visible_at_the_supported_minimum_width(
         Completion::Success(SshResult::HostSaved(_))
     ));
     fixture.preferences(true);
-    let (handle, shell) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(960.), px(800.)),
-                    cx,
-                ))),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| cx.new(|cx| Shell::new(fixture.services.clone(), window, cx)),
-        )
-        .unwrap()
-    });
+    cx.update(gpui_kit::init);
+    let (handle, shell) =
+        crate::test_window::open_sized(cx, size(px(960.), px(800.)), |window, cx| {
+            cx.new(|cx| Shell::new(fixture.services.clone(), window, cx))
+        });
     ready(cx, handle, &shell).await;
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
         shell.read(cx).active_environment.state == ConnectionState::Trust

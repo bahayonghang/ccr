@@ -152,17 +152,16 @@ fn saved_identity_checks_the_deadline_even_before_the_timer_runs(cx: &mut TestAp
     let account = CheckinAccount::new(site.id.clone(), "Account".into(), encrypted, "7".into());
     checkin_repo::insert_account(&db, &account).unwrap();
     let services = services(&owner, root.path()).with_checkin_browser(move |url| url == origin);
-    let (h, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         theme::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |w, cx| {
-            cx.new(|cx| {
-                let mut view = CheckinView::new(services, w, cx);
-                view.refresh(cx);
-                view
-            })
+    });
+    let (h, view) = crate::test_window::open(cx, |w, cx| {
+        cx.new(|cx| {
+            let mut view = CheckinView::new(services, w, cx);
+            view.refresh(cx);
+            view
         })
-        .unwrap()
     });
     let click = |cx: &mut TestAppContext, id: &'static str| {
         cx.update_window(h, |_, w, cx| {
@@ -412,15 +411,17 @@ fn new_api_personal_token_stays_masked_and_separate_through_repair(cx: &mut Test
         w.click("checkin-save", cx);
     })
     .unwrap();
-    wait(cx, h, |w| w.try_find("checkin-detail").is_some());
+    // 弹窗下的旧详情和编辑按钮仍在，等保存关闭编辑器并重读详情后再操作。
+    wait(cx, h, |w| {
+        w.try_find("checkin-editor").is_none()
+            && w.try_find("checkin-detail").is_some()
+            && w.try_find(("checkin-edit-account", 0usize)).is_some()
+    });
     assert_eq!(
         account().cookies_json_encrypted,
         saved.cookies_json_encrypted
     );
     let replacement = format!("nap_{}", "b".repeat(43));
-    wait(cx, h, |w| {
-        w.try_find(("checkin-edit-account", 0usize)).is_some()
-    });
     cx.update_window(h, |_, w, cx| w.click(("checkin-edit-account", 0usize), cx))
         .unwrap();
     wait(cx, h, |w| {
@@ -927,16 +928,12 @@ fn enrollment_discards_late_results_and_invalidates_verified_identity_after_a_si
         format!("http://{}", listener.local_addr().unwrap()),
     );
     let db = catalog_tests::configured(root.path(), &site);
-    let (h, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
-        let options = gpui_kit::WindowOptions {
-            window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                gpui_kit::Bounds::centered(None, gpui_kit::size(px(1280.), px(800.)), cx),
-            )),
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
+    });
+    let (h, view) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(1280.), px(800.)), |window, cx| {
             cx.new(|cx| {
                 CheckinView::new(
                     services(&owner, root.path()).with_checkin_loopback_fixture(),
@@ -944,9 +941,7 @@ fn enrollment_discards_late_results_and_invalidates_verified_identity_after_a_si
                     cx,
                 )
             })
-        })
-        .unwrap()
-    });
+        });
     cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
     wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
     let begin = |cx: &mut TestAppContext| {
@@ -1436,20 +1431,14 @@ fn smart_paste_recognizes_all_formats_autofills_api_user_and_never_leaks_secrets
     let root = tempfile::tempdir().unwrap();
     let site = CheckinProvider::new("Custom".into(), "https://example.invalid".into());
     let _db = catalog_tests::configured(root.path(), &site);
-    let (h, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
-        let options = gpui_kit::WindowOptions {
-            window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                gpui_kit::Bounds::centered(None, gpui_kit::size(px(960.), px(640.)), cx),
-            )),
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
-        })
-        .unwrap()
     });
+    let (h, view) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(960.), px(640.)), |window, cx| {
+            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
+        });
     cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
     wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
 
@@ -1632,20 +1621,14 @@ async fn collapsible_sections_expose_expanded_semantics_and_round_trip_cookies_l
     let account = CheckinAccount::new(site.id.clone(), "RoundTrip".into(), encrypted, "7".into());
     checkin_repo::insert_account(&db, &account).unwrap();
 
-    let (h, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
-        let options = gpui_kit::WindowOptions {
-            window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                gpui_kit::Bounds::centered(None, gpui_kit::size(px(960.), px(640.)), cx),
-            )),
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
-        })
-        .unwrap()
     });
+    let (h, view) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(960.), px(640.)), |window, cx| {
+            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
+        });
     cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
     cx.wait_for(h, Duration::from_secs(10), |_, cx| {
         !view.read(cx).rows().is_empty()
@@ -1725,20 +1708,14 @@ async fn modal_read_failure_offers_inline_retry_and_keeps_header_clean(cx: &mut 
     let held = root.path().join("held.db");
     let site = CheckinProvider::new("Custom".into(), "https://anyrouter.top".into());
     drop(catalog_tests::configured(root.path(), &site));
-    let (h, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         crate::theme::init(cx);
-        let options = gpui_kit::WindowOptions {
-            window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                gpui_kit::Bounds::centered(None, gpui_kit::size(px(960.), px(640.)), cx),
-            )),
-            ..Default::default()
-        };
-        gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
-        })
-        .unwrap()
     });
+    let (h, view) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(960.), px(640.)), |window, cx| {
+            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
+        });
     cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
     cx.wait_for(h, Duration::from_secs(10), |w, _| {
         w.try_find("checkin-new-account").is_some()
@@ -1797,24 +1774,19 @@ fn dialect_guides_cover_all_dialects_oauth_waf_cf_and_viewport_matrix(cx: &mut T
             .and_then(|checkin| checkin.waf_cookie_names.as_deref())
             .unwrap_or(&[]);
 
-    let (h, view) = cx.update(|cx| {
+    cx.update(|cx| {
         gpui_kit::init(cx);
         theme::init(cx);
-        let options = gpui_kit::WindowOptions {
-            window_bounds: Some(gpui_kit::WindowBounds::Windowed(
-                gpui_kit::Bounds::centered(None, gpui_kit::size(px(960.), px(640.)), cx),
-            )),
-            ..Default::default()
-        };
+
         let site = ccr_checkin::builtin_providers::get_builtin_provider_by_id("builtin-anyrouter")
             .unwrap()
             .to_checkin_provider();
         drop(catalog_tests::configured(root.path(), &site));
-        gpui_kit::open_window(options, cx, |window, cx| {
-            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
-        })
-        .unwrap()
     });
+    let (h, view) =
+        crate::test_window::open_sized(cx, gpui_kit::size(px(960.), px(640.)), |window, cx| {
+            cx.new(|cx| CheckinView::new(services(&owner, root.path()), window, cx))
+        });
     cx.update(|cx| view.update(cx, |this, cx| this.refresh(cx)));
     wait(cx, h, |w| w.try_find("checkin-new-account").is_some());
 

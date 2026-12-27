@@ -777,7 +777,7 @@ mod tests {
     use crate::runtime::{ConfigSource, Services};
     use ccr_app::runtime::RuntimeOwner;
     use gpui_kit::test::TestWindowExt;
-    use gpui_kit::{AppContext, TestAppContext, WindowOptions};
+    use gpui_kit::{AppContext, TestAppContext};
     use std::time::Duration;
 
     #[gpui_kit::test]
@@ -787,26 +787,23 @@ mod tests {
         cx.executor().allow_parking();
         let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
         let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-        let (handle, shell) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(
-                        Services::new(
-                            owner.handle(),
-                            ConfigSource::Fixture {
-                                profiles: root.path().join("missing.toml"),
-                                registry: root.path().join("registry.toml"),
-                                delay: Duration::ZERO,
-                            },
-                        ),
-                        Ok(Default::default()),
-                        window,
-                        cx,
-                    )
-                })
+        cx.update(gpui_kit::init);
+        let (handle, shell) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                Shell::new_with_preferences(
+                    Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("missing.toml"),
+                            registry: root.path().join("registry.toml"),
+                            delay: Duration::ZERO,
+                        },
+                    ),
+                    Ok(Default::default()),
+                    window,
+                    cx,
+                )
             })
-            .unwrap_or_else(|e| panic!("window: {e}"))
         });
         cx.update_window(handle, |_, window, cx| {
             let weak = shell.downgrade();
@@ -926,26 +923,23 @@ mod tests {
         cx.executor().allow_parking();
         let owner = RuntimeOwner::new().unwrap_or_else(|e| panic!("runtime: {e}"));
         let root = tempfile::tempdir().unwrap_or_else(|e| panic!("fixture: {e}"));
-        let (handle, _) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    Shell::new_with_preferences(
-                        Services::new(
-                            owner.handle(),
-                            ConfigSource::Fixture {
-                                profiles: root.path().join("missing.toml"),
-                                registry: root.path().join("registry.toml"),
-                                delay: Duration::ZERO,
-                            },
-                        ),
-                        Ok(Default::default()),
-                        window,
-                        cx,
-                    )
-                })
+        cx.update(gpui_kit::init);
+        let (handle, _) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| {
+                Shell::new_with_preferences(
+                    Services::new(
+                        owner.handle(),
+                        ConfigSource::Fixture {
+                            profiles: root.path().join("missing.toml"),
+                            registry: root.path().join("registry.toml"),
+                            delay: Duration::ZERO,
+                        },
+                    ),
+                    Ok(Default::default()),
+                    window,
+                    cx,
+                )
             })
-            .unwrap_or_else(|e| panic!("window: {e}"))
         });
         cx.update_window(handle, |_, window, cx| {
             for preference in [theme::Preference::Light, theme::Preference::Dark] {

@@ -628,7 +628,7 @@ mod tests {
     use crate::{features::mcp::McpView, runtime::ConfigSource};
     use ccr_app::runtime::RuntimeOwner;
     use gpui_kit::{
-        TestAppContext, WindowOptions,
+        TestAppContext,
         test::{TestAppContextExt, TestWindowExt},
     };
 
@@ -650,12 +650,9 @@ mod tests {
                 delay: Duration::ZERO,
             },
         );
-        let (handle, view) = cx.update(|cx| {
-            gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| McpView::new(services, window, cx))
-            })
-            .unwrap()
+        cx.update(gpui_kit::init);
+        let (handle, view) = crate::test_window::open(cx, |window, cx| {
+            cx.new(|cx| McpView::new(services, window, cx))
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);

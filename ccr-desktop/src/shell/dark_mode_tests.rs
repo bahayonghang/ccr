@@ -7,7 +7,7 @@ use crate::theme::Preference;
 use crate::theme::dark_mode::{Moment, Write, install_sink};
 use ccr_app::runtime::RuntimeOwner;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{AppContext, Decorations, TestAppContext, WindowOptions};
+use gpui_kit::{AppContext, Decorations, TestAppContext};
 use std::{
     cell::RefCell,
     rc::Rc,
@@ -49,21 +49,18 @@ fn shell_writes_the_app_mode_before_the_first_frame_and_at_every_moment(cx: &mut
         theme: Preference::Dark,
         ..Default::default()
     };
-    let (handle, shell) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            let shell = cx.new(|cx| {
-                Shell::new_with_preferences(
-                    Services::new(owner.handle(), source),
-                    Ok(preferences),
-                    window,
-                    cx,
-                )
-            });
-            // 仍在开窗的构建闭包里，任何一帧都还没有绘制。
-            *snapshot.borrow_mut() = recorded.borrow().clone();
-            shell
-        })
-        .unwrap()
+    let (handle, shell) = crate::test_window::open(cx, |window, cx| {
+        let shell = cx.new(|cx| {
+            Shell::new_with_preferences(
+                Services::new(owner.handle(), source),
+                Ok(preferences),
+                window,
+                cx,
+            )
+        });
+        // 仍在开窗的构建闭包里，任何一帧都还没有绘制。
+        *snapshot.borrow_mut() = recorded.borrow().clone();
+        shell
     });
     assert_eq!(
         before_first_frame.borrow().last(),
@@ -185,20 +182,17 @@ fn oled_pure_black_writes_dark_flag_at_all_four_moments(cx: &mut TestAppContext)
     let before_first_frame: Log = Rc::default();
     let snapshot = before_first_frame.clone();
     let recorded = log.clone();
-    let (handle, shell) = cx.update(|cx| {
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            let shell = cx.new(|cx| {
-                Shell::new_with_preferences(
-                    Services::new(owner.handle(), source),
-                    Ok(preferences),
-                    window,
-                    cx,
-                )
-            });
-            *snapshot.borrow_mut() = recorded.borrow().clone();
-            shell
-        })
-        .unwrap()
+    let (handle, shell) = crate::test_window::open(cx, |window, cx| {
+        let shell = cx.new(|cx| {
+            Shell::new_with_preferences(
+                Services::new(owner.handle(), source),
+                Ok(preferences),
+                window,
+                cx,
+            )
+        });
+        *snapshot.borrow_mut() = recorded.borrow().clone();
+        shell
     });
     assert_eq!(
         before_first_frame.borrow().last(),

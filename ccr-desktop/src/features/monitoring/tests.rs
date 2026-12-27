@@ -3,7 +3,7 @@ use super::*;
 use ccr_app::runtime::RuntimeOwner;
 use ccr_types::MonitoringLevel;
 use gpui_kit::{
-    TestAppContext, WindowOptions,
+    TestAppContext,
     test::{TestAppContextExt, TestWindowExt},
 };
 use std::time::Duration;
@@ -48,16 +48,13 @@ async fn monitoring_filters_real_main_events_and_suspension_detaches_without_pol
     );
     let latency = services.usage_report_latency.clone();
     let monitor = services.monitoring.clone();
-    let (handle, view) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                let mut view = MonitoringView::new(services, window, cx);
-                view.refresh(cx);
-                view
-            })
+    cx.update(gpui_kit::init);
+    let (handle, view) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            let mut view = MonitoringView::new(services, window, cx);
+            view.refresh(cx);
+            view
         })
-        .unwrap()
     });
     cx.wait_for(handle, Duration::from_secs(10), |_, cx| {
         view.read(cx).report.is_some()
@@ -166,19 +163,11 @@ async fn overview_monitoring_entry_preserves_the_thirteen_destination_shell(
         owner.handle(),
         crate::runtime::monitoring::tests::source(root.path()),
     );
-    let (handle, _shell) = cx.update(|cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-            cx.new(|cx| {
-                crate::shell::Shell::new_with_preferences(
-                    services,
-                    Ok(Default::default()),
-                    window,
-                    cx,
-                )
-            })
+    cx.update(gpui_kit::init);
+    let (handle, _shell) = crate::test_window::open(cx, |window, cx| {
+        cx.new(|cx| {
+            crate::shell::Shell::new_with_preferences(services, Ok(Default::default()), window, cx)
         })
-        .unwrap()
     });
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
