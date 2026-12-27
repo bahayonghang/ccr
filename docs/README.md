@@ -18,9 +18,9 @@ bun run preview
 
 Equivalent local recipes are available through `just dev`, `just audit`, `just build`, and `just verify`. Use `just security-audit` for the dependency vulnerability check.
 
-`docs/bun.lock` is the only maintained docs dependency lockfile; do not generate or maintain `docs/package-lock.json`. `docs/package.json#packageManager` must mirror the canonical `ccr-ui/package.json#packageManager` Bun pin.
+`docs/bun.lock` is the only maintained docs dependency lockfile; do not generate or maintain `docs/package-lock.json`. `docs/package.json#packageManager` is the canonical Bun pin.
 
-From the repository root, `just docs` performs a frozen Bun install and builds VitePress. `just docs-check` additionally runs the product documentation audit and the `ccr-ui` engineering documentation audit.
+From the repository root, `just docs` performs a frozen Bun install and builds VitePress. `just docs-check` additionally runs the product documentation audit.
 
 ## Published Structure
 
@@ -42,7 +42,7 @@ docs/
 
 ## Editing Contract
 
-1. Verify product claims against `crates/`, `ccr-ui/`, current command definitions, or tests.
+1. Verify product claims against `crates/`, `ccr-desktop/`, current command definitions, or tests.
 2. Update each active Chinese/English page pair together.
 3. Update `.vitepress/config.mjs` when navigable pages are added, moved, or removed.
 4. Keep command examples aligned with actual Clap command paths and package/just scripts.

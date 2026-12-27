@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from scripts.common import REPO_ROOT
 from scripts.drift.check_dependency_drift import (
+    check_dependency_drift,
     declares_dependency,
     internal_umbrella_dependents,
     validate_msrv,
@@ -50,6 +52,72 @@ class InternalUmbrellaDependencyTests(unittest.TestCase):
             )
 
 
+class DesktopDependencyDriftTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        (self.root / "Cargo.toml").write_text(
+            '[workspace.dependencies]\ntokio = { version = "1.55.0" }\n'
+            'rusqlite = "0.43.0"\nroot_only = "1.0.0"\n',
+            encoding="utf-8",
+        )
+        self.manifest = self.root / "ccr-desktop/Cargo.toml"
+        self.manifest.parent.mkdir()
+        self.allowlist = self.root / "scripts/drift/dependency-drift-allowlist.json"
+        self.allowlist.parent.mkdir(parents=True)
+        self.exception = {
+            "dependency": "tokio",
+            "owner": "desktop",
+            "rationale": "pending compatibility testing",
+            "expires": "2099-01-01",
+        }
+
+    def check(self, version: str, *entries: dict[str, str]) -> list[str]:
+        self.manifest.write_text(
+            f'[dependencies]\ntokio = "{version}"\n'
+            'rusqlite = { version = "=0.43.0" }\ndesktop_only = "1.0.0"\n',
+            encoding="utf-8",
+        )
+        self.allowlist.write_text(
+            json.dumps({"max_active_exceptions": 1, "exceptions": entries}),
+            encoding="utf-8",
+        )
+        return check_dependency_drift(self.root)
+
+    def test_exact_pins_and_caret_notation_compare_by_full_version(self) -> None:
+        for equivalent in ("=1.55.0", "^1.55.0", "1.55.0"):
+            self.assertEqual(self.check(equivalent), [])
+        for drift in ("=1.55.1", ">=1.55.0", "1.55.*", "1.55.0-rc.1"):
+            self.assertEqual(self.check(drift), [f"tokio root=1.55.0 gpui={drift}"])
+
+    def test_exception_must_still_cover_a_real_difference(self) -> None:
+        self.assertEqual(self.check("=1.55.1", self.exception), [])
+        self.assertIn("stale", self.check("=1.55.0", self.exception)[0])
+        removed = dict(self.exception, dependency="root_only")
+        self.assertIn("no longer maps", self.check("=1.55.0", removed)[0])
+
+    def test_missing_dependency_table_is_not_an_empty_comparison(self) -> None:
+        self.manifest.write_text('[package]\nname = "ccr-gpui"\n', encoding="utf-8")
+        self.assertEqual(
+            check_dependency_drift(self.root),
+            ["ccr-desktop/Cargo.toml requires [dependencies]"],
+        )
+
+    def test_invalid_or_excess_exceptions_cannot_hide_drift(self) -> None:
+        for field, value in (
+            ("owner", " "),
+            ("rationale", ""),
+            ("expires", "2000-01-01"),
+            ("expires", "invalid"),
+        ):
+            entry = {**self.exception, field: value}
+            self.assertTrue(self.check("=1.55.1", entry), field)
+        failures = self.check("=1.55.1", self.exception, self.exception)
+        self.assertTrue(any("duplicate" in failure for failure in failures))
+        self.assertTrue(any("exceed" in failure for failure in failures))
+
+
 class RustVersionGovernanceTests(unittest.TestCase):
     def write_fixture(
         self,
@@ -57,18 +125,12 @@ class RustVersionGovernanceTests(unittest.TestCase):
         *,
         toolchain: str,
         crate_msrv: str,
-        tauri_msrv: str,
         desktop_msrv: str | None = "1.100",
         desktop_toolchain: str = "1.100.1",
     ) -> None:
         (root / "crates" / "sample").mkdir(parents=True)
         (root / "crates" / "sample" / "Cargo.toml").write_text(
             f'[package]\nname = "sample"\nversion = "1.0.0"\nrust-version = "{crate_msrv}"\n',
-            encoding="utf-8",
-        )
-        (root / "ccr-ui" / "src-tauri").mkdir(parents=True)
-        (root / "ccr-ui" / "src-tauri" / "Cargo.toml").write_text(
-            f'[package]\nname = "desktop"\nversion = "1.0.0"\nrust-version = "{tauri_msrv}"\n',
             encoding="utf-8",
         )
         (root / "rust-toolchain.toml").write_text(
@@ -88,7 +150,7 @@ class RustVersionGovernanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.write_fixture(
-                root, toolchain="1.98.0", crate_msrv="1.95", tauri_msrv="1.95"
+                root, toolchain="1.98.0", crate_msrv="1.95"
             )
 
             self.assertEqual(validate_msrv(root), [])
@@ -97,7 +159,7 @@ class RustVersionGovernanceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.write_fixture(
-                root, toolchain="1.95.0", crate_msrv="1.96", tauri_msrv="1.95"
+                root, toolchain="1.95.0", crate_msrv="1.96"
             )
 
             self.assertEqual(
@@ -115,7 +177,6 @@ class RustVersionGovernanceTests(unittest.TestCase):
                 root,
                 toolchain="1.98.0",
                 crate_msrv="1.95",
-                tauri_msrv="1.95",
                 desktop_msrv="1.95",
                 desktop_toolchain="1.98.0",
             )
@@ -135,7 +196,6 @@ class RustVersionGovernanceTests(unittest.TestCase):
                 root,
                 toolchain="1.98.0",
                 crate_msrv="1.95",
-                tauri_msrv="1.95",
                 desktop_msrv=None,
             )
 

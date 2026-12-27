@@ -14,44 +14,21 @@ class DocDriftTests(unittest.TestCase):
         self.assertTrue((REPO_ROOT / "scripts" / "common.py").is_file())
 
     def _write_happy_tree(self, root: Path) -> None:
-        ui = root / "ccr-ui"
-        tauri = ui / "src-tauri"
+        desktop = root / "ccr-desktop"
         docs = root / "docs"
-        tauri.mkdir(parents=True)
-        docs.mkdir(parents=True)
-        (ui / "package.json").write_text(
-            json.dumps(
-                {"version": "1.2.3", "packageManager": "bun@1.4.0"},
-                indent=2,
-            )
-            + "\n",
+        desktop.mkdir()
+        docs.mkdir()
+        (root / "Cargo.lock").touch()
+        (desktop / "Cargo.lock").touch()
+        (desktop / "Cargo.toml").write_text(
+            '[package]\nname = "ccr-gpui"\nrust-version = "1.100"\n',
             encoding="utf-8",
         )
-        (ui / "bun.lock").write_text("{}\n", encoding="utf-8")
-        (tauri / "Cargo.toml").write_text(
-            '[package]\nname = "ccr-ui"\nrust-version = "1.95"\nedition = "2024"\n',
-            encoding="utf-8",
+        (desktop / "rust-toolchain.toml").write_text(
+            '[toolchain]\nchannel = "1.100.1"\n', encoding="utf-8"
         )
-        (ui / "README.md").write_text(
-            "\n".join(
-                [
-                    "version-1.2.3",
-                    "React 19",
-                    "Bun is the only maintained frontend package manager",
-                    "bun.lock is the dependency source of truth",
-                    "Bun | `bun@1.4.0`",
-                    "Rust | `>= 1.95`",
-                    "Rust edition | Edition 2024",
-                    "Tauri invoke APIs",
-                    "Web runtime",
-                    "bun run lint:fix",
-                    "",
-                ]
-            ),
-            encoding="utf-8",
-        )
-        (ui / "README_CN.md").write_text(
-            "# CCR UI - React 19 + Tauri\n\n使用 bun.lock。\n",
+        (desktop / "README.md").write_text(
+            "`ccr-gpui` Cargo.lock\nRust 1.100.1, MSRV 1.100\njust gpui-ci\n",
             encoding="utf-8",
         )
         (docs / "package.json").write_text(
@@ -66,39 +43,20 @@ class DocDriftTests(unittest.TestCase):
             "\n".join(
                 [
                     "`docs/bun.lock` is the only maintained docs dependency lockfile",
-                    "`docs/package.json#packageManager` must mirror the canonical "
-                    "`ccr-ui/package.json#packageManager` Bun pin",
+                    "`docs/package.json#packageManager` is the canonical Bun pin",
                     "",
                 ]
             ),
             encoding="utf-8",
         )
 
-    def test_missing_file_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self._write_happy_tree(root)
-            (root / "ccr-ui" / "bun.lock").unlink()
-            failures = check_doc_drift(root)
-            self.assertTrue(any("bun.lock" in failure for failure in failures))
-
-    def test_docs_bun_lock_missing_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self._write_happy_tree(root)
-            (root / "docs" / "bun.lock").unlink()
-            failures = check_doc_drift(root)
-            self.assertTrue(any("docs/bun.lock" in failure for failure in failures))
-
-    def test_ui_package_lock_present_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self._write_happy_tree(root)
-            (root / "ccr-ui" / "package-lock.json").write_text("{}\n", encoding="utf-8")
-            failures = check_doc_drift(root)
-            self.assertTrue(
-                any("ccr-ui/package-lock.json" in failure for failure in failures)
-            )
+    def test_each_workspace_and_docs_lock_is_required(self) -> None:
+        for path in ("Cargo.lock", "ccr-desktop/Cargo.lock", "docs/bun.lock"):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self._write_happy_tree(root)
+                (root / path).unlink()
+                self.assertIn(f"文件不存在: {path}", check_doc_drift(root))
 
     def test_docs_package_lock_present_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -122,77 +80,49 @@ class DocDriftTests(unittest.TestCase):
             failures = check_doc_drift(root)
             self.assertTrue(any("锁文件权威声明" in failure for failure in failures))
 
-    def test_docs_package_manager_must_match_canonical_ui_pin(self) -> None:
+    def test_docs_pin_authority_missing_fails(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self._write_happy_tree(root)
-            docs_package = root / "docs" / "package.json"
-            docs_package.write_text(
-                json.dumps(
-                    {"name": "ccr-docs", "packageManager": "bun@1.3.10"},
-                    indent=2,
+            (root / "docs/README.md").write_text(
+                "`docs/bun.lock` is the only maintained docs dependency lockfile",
+                encoding="utf-8",
+            )
+            failures = check_doc_drift(root)
+            self.assertTrue(any("Bun 版本权威声明" in failure for failure in failures))
+
+    def test_docs_require_an_exact_bun_pin(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._write_happy_tree(root)
+            for pin in ("bun@1.4", "bun@latest", "npm@10.0.0", ""):
+                (root / "docs/package.json").write_text(
+                    json.dumps({"packageManager": pin}), encoding="utf-8"
                 )
-                + "\n",
-                encoding="utf-8",
-            )
-            failures = check_doc_drift(root)
-            self.assertTrue(any("必须与" in failure for failure in failures))
+                failures = check_doc_drift(root)
+                self.assertTrue(any("bun@x.y.z" in failure for failure in failures), pin)
 
-    def test_package_manager_requires_an_exact_semver_pin(self) -> None:
+    def test_desktop_manifest_must_declare_its_own_msrv(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self._write_happy_tree(root)
-            ui_package = root / "ccr-ui" / "package.json"
-            ui_package.write_text(
-                json.dumps(
-                    {"version": "1.2.3", "packageManager": "bun@1.4"},
-                    indent=2,
-                )
-                + "\n",
-                encoding="utf-8",
+            (root / "ccr-desktop/Cargo.toml").write_text(
+                '[package]\nname = "ccr-gpui"\n', encoding="utf-8"
             )
-            failures = check_doc_drift(root)
-            self.assertTrue(any("bun@x.y.z" in failure for failure in failures))
+            self.assertIn(
+                "ccr-desktop/Cargo.toml 缺少 package.rust-version", check_doc_drift(root)
+            )
 
-    def test_missing_readme_fact_fails(self) -> None:
+    def test_desktop_readme_must_match_manifest_and_toolchain(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self._write_happy_tree(root)
-            readme = root / "ccr-ui" / "README.md"
-            readme.write_text(
-                readme.read_text(encoding="utf-8").replace("Tauri invoke APIs", ""),
-                encoding="utf-8",
+            (root / "ccr-desktop/README.md").write_text(
+                "Rust 1.98.0, MSRV 1.95", encoding="utf-8"
             )
             failures = check_doc_drift(root)
-            self.assertTrue(any("Tauri invoke APIs" in failure for failure in failures))
-
-    def test_stale_readme_text_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self._write_happy_tree(root)
-            readme = root / "ccr-ui" / "README.md"
-            readme.write_text(
-                readme.read_text(encoding="utf-8") + "Axios\nVue 3\n**Version**: 7.1.1\n",
-                encoding="utf-8",
-            )
-            failures = check_doc_drift(root)
-            self.assertTrue(any("Axios" in failure for failure in failures))
-            self.assertTrue(any("Vue 3" in failure for failure in failures))
-            self.assertTrue(any("7.1.1" in failure for failure in failures))
-
-    def test_stale_readme_cn_fails(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            self._write_happy_tree(root)
-            readme_cn = root / "ccr-ui" / "README_CN.md"
-            readme_cn.write_text(
-                "# CCR UI - Vue 3 + Axum\n版本 3.9.4\n",
-                encoding="utf-8",
-            )
-            failures = check_doc_drift(root)
-            self.assertTrue(any("React 19" in failure for failure in failures))
-            self.assertTrue(any("Vue 3" in failure for failure in failures))
-            self.assertTrue(any("3.9.4" in failure for failure in failures))
+            for fact in ("ccr-gpui", "MSRV 1.100", "Rust 1.100.1", "Cargo.lock", "just gpui-ci"):
+                self.assertTrue(any(fact in failure for failure in failures), fact)
 
     def test_happy_path_passes(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
