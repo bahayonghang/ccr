@@ -309,7 +309,8 @@ fn build_count_kpi(
     value: i64,
     previous: fn(&UsagePeriodSummary) -> i64,
 ) -> KpiCellModel {
-    let description = format!("{label}: {}", grouped(value));
+    let exact = grouped(value);
+    let description = format!("{label}: {exact}");
     let average = format_average(value as f64 / f64::from(report.window_days.max(1)));
     KpiCellModel {
         id,
@@ -320,7 +321,13 @@ fn build_count_kpi(
         )
         .into(),
         description: description.into(),
-        reading: compact_count(value).into(),
+        // 六位整数加分组符仍能放入最窄读数格；无需悬停才能区分相邻请求数。
+        reading: if value.unsigned_abs() < 1_000_000 {
+            exact
+        } else {
+            compact_count(value)
+        }
+        .into(),
         is_state: false,
         note: KpiNoteModel::usage_comparison(id, label, report, language, |summary| {
             ChangeCopy::count(value, previous(summary), language)

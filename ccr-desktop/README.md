@@ -2,7 +2,7 @@
 
 独立原生桌面客户端，Cargo package / bin 为 `ccr-gpui`，窗口标题为
 `CCR Desktop (GPUI)`，应用身份为 `io.github.ccr.gpui`。它使用自己的 workspace、
-Cargo.lock 和 `target/`；根 CLI 与现有 Tauri 命令继续独立构建。
+Cargo.lock 和 `target/`，与根 CLI 独立构建。桌面端后续开发和验收以 GPUI 为准。Tauri 已弃用，历史对照资料不代表仍需维护或构建它。
 
 当前默认界面接入原生外壳与 Local 的 Claude / Codex / Grok 配置集。读取、筛选、校验和写入都由有界后台 worker 调用现有领域 owner；列表按稳定名称虚拟化，凭据显示通过领域脱敏。结构化编辑保留读取时的 revision，省略字段表示保留，明确 null 表示清除；冲突保留草稿，只能重读或取消。
 
@@ -109,7 +109,7 @@ GPUI 栈为 `gpui-kit 0.12.0`（精确解析 `gpui-pre` / `gpui-pre-windows 0.3.
 `src/shell/lifecycle/tests.rs` 和 `src/shell/settings/workbench.rs` 使用能力替身、隔离偏好、受控任务和 GPUI 测试窗口，覆盖图标丢失、连续恢复失败后的草稿保留与退出选择、偏好保留和撤销、注册项被替换、两种启动顺序、手动多开、退出观察者与在途终态，以及三主题下启动失败、冲突和重新核对时的键盘焦点。测试窗口支持模拟失活，不支持真实最小化。Windows 图标、系统提示框、菜单操作、隐藏与聚焦、最小化、注册表事务、登录启动和实例去重须另行授权实测，记录并恢复原设置。实际签到联验另行进行。
 
 按用户 2026-10-18 指令（早期 01/02/03 基线，非 `#358/#377` 范围），该轮只验证核心导航、读取筛选、错误重试、取消/退出、中英文、主题和输入。窗口尺寸/缩放/DPI 矩阵明确 user-deferred，未计通过。原生中文 IME、系统字体 fallback、屏幕阅读器与其他 OS 仍分别以实际证据为准。
-性能比较必须先采集同机 Tauri release 基线，再测 GPUI release；空探针不代表完整迁移性能。
+性能比较先采集改动前的 GPUI release，再用同机、同夹具和相同采样方式测改动后的 GPUI release。空探针不能代表实际页面。
 提供上文的本机便携打包入口；签名、安装器和发布仍未提供。
 
 ## 安全 fixture 原生验证

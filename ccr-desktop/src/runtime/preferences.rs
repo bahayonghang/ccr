@@ -296,10 +296,17 @@ impl PreferencesRequests {
     pub fn load(
         &self,
     ) -> Result<TaskSubscription<DesktopPreferences, PreferencesError>, AdmissionError> {
+        self.load_with(std::convert::identity)
+    }
+
+    pub(crate) fn load_with<T: Send + Sync + 'static>(
+        &self,
+        prepare: impl FnOnce(DesktopPreferences) -> T + Send + 'static,
+    ) -> Result<TaskSubscription<T, PreferencesError>, AdmissionError> {
         let path = self.path.clone();
         self.services
             .executor
-            .read(key(0), move |_, _| read(path.as_deref()))
+            .read(key(0), move |_, _| read(path.as_deref()).map(prepare))
     }
 
     pub(crate) fn close_choice_failed(&self) -> bool {

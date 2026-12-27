@@ -347,6 +347,11 @@ impl Services {
         }
         !self.is_fixture()
     }
+    pub(crate) fn opens_fixture_settings(&self) -> bool {
+        self.allow_fixture_settings(
+            std::env::var_os("CCR_FIXTURE_SETTINGS").is_some_and(|value| value == "1"),
+        )
+    }
     pub(crate) fn allow_fixture_settings(&self, requested: bool) -> bool {
         requested
             && matches!(&self.source, ConfigSource::Fixture { registry, profiles, .. } if registry.is_absolute() && profiles.is_absolute())

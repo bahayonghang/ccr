@@ -260,9 +260,12 @@ async fn window_bounds_are_saved_before_close_and_restored_by_the_launch_path(
     )
     .unwrap();
     cx.update(gpui_kit::init);
-    let (handle, shell) = crate::open_app_window(services.clone(), &mut cx.to_async())
-        .await
-        .unwrap();
+    let (handle, shell) = crate::open_app_window(
+        crate::PendingWindow::start(services.clone()),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
     cx.update_window(handle, |_, window, cx| {
         assert_eq!(
             window.window_bounds().get_bounds().origin,
@@ -359,9 +362,10 @@ async fn window_bounds_are_saved_before_close_and_restored_by_the_launch_path(
     assert!(!saved.confirm_quit);
     assert_eq!(saved.window.unwrap().width, 1320.);
     assert_eq!(saved.window.unwrap().height, 820.);
-    let (reopened, _) = crate::open_app_window(services, &mut cx.to_async())
-        .await
-        .unwrap();
+    let (reopened, _) =
+        crate::open_app_window(crate::PendingWindow::start(services), &mut cx.to_async())
+            .await
+            .unwrap();
     cx.update_window(reopened, |_, window, cx| {
         assert_eq!(
             window.window_bounds().get_bounds().origin,
@@ -461,10 +465,12 @@ async fn corrupt_launch_preferences_remain_visible_and_are_not_replaced_on_quit(
         gpui_kit::init(cx);
         cx.set_reduce_motion(true);
     });
-    let (handle, shell) =
-        crate::open_app_window(Services::new(owner.handle(), source), &mut cx.to_async())
-            .await
-            .unwrap();
+    let (handle, shell) = crate::open_app_window(
+        crate::PendingWindow::start(Services::new(owner.handle(), source)),
+        &mut cx.to_async(),
+    )
+    .await
+    .unwrap();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         window.click("nav-settings", cx);

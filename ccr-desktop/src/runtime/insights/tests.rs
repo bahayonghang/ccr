@@ -569,6 +569,132 @@ fn seed_usage(root: &std::path::Path, buckets: &[SeedBucket]) {
     }
 }
 
+#[gpui_kit::test]
+async fn window_read_respects_saved_environment_and_invalid_preferences(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    let source = services(&owner, root.path());
+    let path = root.path().join("desktop-gpui/preferences.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        br#"{"version":1,"environment":"ssh:fixture","language":"en","theme":"light","confirm_quit":true}"#,
+    )
+    .unwrap();
+    let (saved, initial) = crate::PendingWindow::start(source.clone())
+        .input()
+        .await
+        .unwrap();
+    assert_eq!(saved.environment, EnvironmentId::Ssh("fixture".into()));
+    assert!(initial.is_none());
+    std::fs::write(&path, b"{broken").unwrap();
+    assert!(matches!(
+        crate::PendingWindow::start(source).input().await,
+        Err(crate::runtime::preferences::PreferencesError::Invalid)
+    ));
+    assert_eq!(std::fs::read(path).unwrap(), b"{broken");
+    assert!(!root.path().join("archive.db").exists());
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+async fn completed_opening_report_enables_reload_before_the_next_frame(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    use crate::features::overview::OverviewView;
+    use gpui_kit::AppContext;
+
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    seed_usage(
+        root.path(),
+        &[SeedBucket {
+            hour_start: hour_on_local_report_day(),
+            ..Default::default()
+        }],
+    );
+    let source = services(&owner, root.path());
+    let (_, initial) = crate::PendingWindow::start(source).input().await.unwrap();
+    let (requests, mut first) = initial.unwrap();
+    // 等待真实终态，避免用固定睡眠猜测数据库何时读完。
+    let Some(TaskEvent::Terminal(result)) = first.read.next().await else {
+        panic!("missing opening report");
+    };
+    assert!(matches!(result.as_ref(), Completion::Success(_)));
+    cx.update(|cx| {
+        crate::init_ui(cx);
+        let view = cx.new(|cx| OverviewView::with_requests(true, requests, Some(first), cx));
+        view.update(cx, |view, cx| {
+            view.refresh(cx);
+            assert!(
+                !view.is_loading(),
+                "a completed read must not disable reload"
+            );
+            view.refresh(cx);
+            assert!(view.is_loading(), "manual reload must issue a fresh read");
+        });
+    });
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+async fn window_handoff_disallows_stale_archive_or_changed_scope(
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = tempfile::tempdir().unwrap();
+    let owner = RuntimeOwner::new().unwrap();
+    seed_usage(
+        root.path(),
+        &[SeedBucket {
+            hour_start: hour_on_local_report_day(),
+            ..Default::default()
+        }],
+    );
+    let source = services(&owner, root.path());
+    let (saved, initial) = crate::PendingWindow::start(source.clone())
+        .input()
+        .await
+        .unwrap();
+    let (requests, first) = initial.unwrap();
+    let local = key(saved.environment.clone());
+    let date = requests.report_clock().date();
+    let mut read = first.take_if_current(&local, 7, date).unwrap();
+    let Some(TaskEvent::Terminal(result)) = read.next().await else {
+        panic!("missing initial report");
+    };
+    let Completion::Success(report) = result.as_ref() else {
+        panic!("initial report failed");
+    };
+    assert_eq!(
+        (report.window_days, report.requests, report.tokens),
+        (7, 2, 100)
+    );
+    let start = || InitialWorkbench::start(&requests, &saved.environment).unwrap();
+    let stale = start();
+    source.session_index.marker_committed();
+    assert!(stale.take_if_current(&local, 7, date).is_none());
+    assert!(start().take_if_current(&local, 30, date).is_none());
+    assert!(
+        start()
+            .take_if_current(&local, 7, date.succ_opt().unwrap())
+            .is_none()
+    );
+    let remote = EnvironmentId::Ssh("fixture".into());
+    assert!(
+        start()
+            .take_if_current(&key(remote.clone()), 7, date)
+            .is_none()
+    );
+    source.select_environment(remote);
+    assert!(InitialWorkbench::start(&requests, &saved.environment).is_none());
+    owner.shutdown();
+}
+
 #[test]
 fn workbench_and_usage_page_compare_the_same_previous_period() {
     let root = tempfile::tempdir().unwrap();

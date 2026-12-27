@@ -700,8 +700,12 @@ pub fn prepare(request: MaterialRequest, cx: &mut App) {
 /// Register the root fill and install the process material. Call once after
 /// the Kit and the application theme are initialized, before opening windows.
 pub fn init(cx: &mut App) {
+    init_with_request(MaterialRequest::default(), cx);
+}
+
+pub(crate) fn init_with_request(request: MaterialRequest, cx: &mut App) {
     gpui_kit::base::Root::register_plugin(cx, root::MaterialRoot::new);
-    prepare(MaterialRequest::default(), cx);
+    prepare(request, cx);
 }
 
 /// Install `decision` as the process material and its token chain. Open

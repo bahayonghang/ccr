@@ -144,11 +144,10 @@ impl Navigation {
         }
     }
 
-    /// Relocalize the font pickers and search placeholder after a language change.
-    pub(super) fn sync_fonts(&mut self, window: &mut Window, cx: &mut App) {
+    /// Relocalize the search placeholder after a language change.
+    pub(super) fn sync_language(&mut self, window: &mut Window, cx: &mut App) {
         if self.language != *cx.global::<Language>() {
             self.language = *cx.global::<Language>();
-            self.fonts.relocalize(cx);
             self.search.update(cx, |input, cx| {
                 input.set_placeholder(text(cx, "Search settings", "搜索设置"), window, cx);
             });
@@ -1137,7 +1136,7 @@ mod tests {
     use super::*;
     use crate::runtime::{Services, preferences::DesktopPreferences, profiles::tests::fixture};
     use ccr_app::runtime::RuntimeOwner;
-    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::test::{TestAppContextExt, TestWindowExt};
     use gpui_kit::{Bounds, TestAppContext, WindowBounds, WindowOptions, point, size};
 
     fn open_settings_shell(
@@ -1318,12 +1317,21 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn search_jump_out_of_environment_triggers_unsaved_ssh_draft_guard(cx: &mut TestAppContext) {
+    async fn search_jump_out_of_environment_triggers_unsaved_ssh_draft_guard(
+        cx: &mut TestAppContext,
+    ) {
         let (handle, shell, _root, owner) = open_settings_shell(cx, 1280., 800.);
         cx.update_window(handle, |_, window, cx| {
             window.click("settings-nav-environment", cx);
+        })
+        .unwrap();
+        // 主机列表未读完时添加按钮禁用，不能把一次无效点击当作建立草稿。
+        cx.wait_for(handle, std::time::Duration::from_secs(10), |_, cx| {
+            !shell.read(cx).remote.read(cx).is_busy()
+        })
+        .await;
+        cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            // Open SSH add form to create an unsaved environment draft.
             window.click("ssh-add-host", cx);
             window.render_frame(cx);
             assert!(

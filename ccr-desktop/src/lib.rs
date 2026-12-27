@@ -10,13 +10,14 @@ pub mod shell;
 pub mod system_settings;
 pub mod theme;
 
-use ccr_app::runtime::{Completion, TaskEvent};
+use ccr_app::runtime::{Completion, TaskEvent, TaskSubscription};
 use gpui_kit::{AppContext, QuitMode, TitlebarOptions, WindowOptions, px, size};
+use runtime::{
+    insights::{InitialWorkbench, InsightsRequests},
+    preferences::{DesktopPreferences, PreferencesError, PreferencesRequests},
+};
 
-fn window_options(
-    preferences: Option<runtime::preferences::DesktopPreferences>,
-    cx: &gpui_kit::App,
-) -> WindowOptions {
+fn window_options(preferences: Option<&DesktopPreferences>, cx: &gpui_kit::App) -> WindowOptions {
     WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("CCR Desktop (GPUI)".into()),
@@ -34,41 +35,73 @@ fn window_options(
     }
 }
 
-/// Load on the bounded worker before creating the one existing GPUI root. An
-/// invalid/unreadable file still opens the app, with the preference error visible.
-pub(crate) async fn open_app_window(
+type InitialOverview = (InsightsRequests, InitialWorkbench);
+type WindowInput = (DesktopPreferences, Option<InitialOverview>);
+// 运行时共享终态，只有创建窗口的消费者能取走首读订阅。
+type WindowRead = TaskSubscription<std::sync::Mutex<Option<WindowInput>>, PreferencesError>;
+
+struct PendingWindow {
     services: runtime::Services,
-    cx: &mut gpui_kit::AsyncApp,
-) -> Result<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<shell::Shell>), String> {
-    let requests = runtime::preferences::PreferencesRequests::new(&services);
-    let mut loaded = Err(runtime::preferences::PreferencesError::Storage);
-    if let Ok(mut subscription) = requests.load() {
-        while let Some(event) = subscription.next().await {
+    read: Option<WindowRead>,
+}
+
+impl PendingWindow {
+    fn start(services: runtime::Services) -> Self {
+        let source = services.clone();
+        let read = PreferencesRequests::new(&services)
+            .load_with(move |preferences| {
+                let requests = InsightsRequests::new(&source);
+                let initial = InitialWorkbench::start(&requests, &preferences.environment)
+                    .map(|read| (requests, read));
+                std::sync::Mutex::new(Some((preferences, initial)))
+            })
+            .ok();
+        Self { services, read }
+    }
+
+    async fn input(&mut self) -> Result<WindowInput, PreferencesError> {
+        let read = self.read.as_mut().ok_or(PreferencesError::Storage)?;
+        while let Some(event) = read.next().await {
             if let TaskEvent::Terminal(result) = event {
-                loaded = match result.as_ref() {
-                    Completion::Success(value) => Ok(value.clone()),
+                return match result.as_ref() {
+                    Completion::Success(input) => input
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .take()
+                        .ok_or(PreferencesError::Storage),
                     Completion::Failed(error) => Err(*error),
-                    _ => Err(runtime::preferences::PreferencesError::Storage),
+                    _ => Err(PreferencesError::Storage),
                 };
-                break;
             }
         }
+        Err(PreferencesError::Storage)
     }
+}
+
+async fn open_app_window(
+    mut pending: PendingWindow,
+    cx: &mut gpui_kit::AsyncApp,
+) -> Result<(gpui_kit::AnyWindowHandle, gpui_kit::Entity<shell::Shell>), String> {
+    let (loaded, initial) = match pending.input().await {
+        Ok((preferences, initial)) => (Ok(preferences), initial),
+        Err(error) => (Err(error), None),
+    };
+    let services = pending.services;
     cx.update(|cx| {
         // 开窗前按已保存的材质与 OLED 偏好解析材质，首帧即为正确的背景与 token 链。
         let material_request = loaded
             .as_ref()
             .map(runtime::preferences::DesktopPreferences::material_request)
             .unwrap_or_default();
-        material::prepare(material_request, cx);
-        let mut options = window_options(loaded.clone().ok(), cx);
+        material::init_with_request(material_request, cx);
+        let mut options = window_options(loaded.as_ref().ok(), cx);
         if let Some(title) = services.benchmark_title()
             && let Some(titlebar) = &mut options.titlebar
         {
             titlebar.title = Some(title.into());
         }
         gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| shell::Shell::new_with_preferences(services, loaded, window, cx))
+            cx.new(|cx| shell::Shell::build(services, Some(loaded), initial, window, cx))
         })
         .map_err(|error| error.to_string())
     })
@@ -79,11 +112,15 @@ pub(crate) async fn open_app_window(
 /// The interface is always laid out left to right; this application does not
 /// support right-to-left locales.
 pub fn init_ui(cx: &mut gpui_kit::App) {
+    init_kit(cx);
+    material::init(cx);
+}
+
+fn init_kit(cx: &mut gpui_kit::App) {
     gpui_kit::init(cx);
     // kit 0.10 起 Base 按系统首选语言推导布局方向，RTL 系统会镜像整个界面；本应用不支持 RTL，显式锁回 LTR。
     gpui_kit::base::LayoutDirection::Ltr.set_global(cx);
     theme::init(cx);
-    material::init(cx);
 }
 
 fn install_shutdown(cx: &mut gpui_kit::App, runtime: ccr_app::runtime::RuntimeHandle) {
@@ -217,17 +254,55 @@ fn run_desktop(
     let ssh_services = ssh_cleanup.clone();
     let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let window_failed = failed.clone();
+    // 在图形后端初始化前派发偏好读取；只有成功解析出的本地环境才能预读概览。
+    enum Launch {
+        Probe,
+        Benchmark(std::path::PathBuf),
+        Window(Box<PendingWindow>),
+    }
+    let window = |services| Launch::Window(Box::new(PendingWindow::start(services)));
+    let launch = match mode {
+        runtime::LaunchMode::Probe => Launch::Probe,
+        runtime::LaunchMode::Benchmark(root) => Launch::Benchmark(root),
+        #[cfg(feature = "native-checkin-fixture")]
+        runtime::LaunchMode::CheckinFixture(source) => {
+            window(runtime::Services::new(executor.clone(), source).with_checkin_loopback_fixture())
+        }
+        #[cfg(feature = "native-sync-fixture")]
+        runtime::LaunchMode::SyncFixture(source) => {
+            window(runtime::Services::new(executor.clone(), source).with_sync_loopback_fixture())
+        }
+        runtime::LaunchMode::App(source) => {
+            let mut services = app_services(executor.clone(), source);
+            if !services.is_fixture()
+                && let Some(paths) = runtime::insights::local_insights_paths()
+            {
+                services = services.with_insights_paths(paths);
+            }
+            window(services)
+        }
+        runtime::LaunchMode::AppWithInsights {
+            source,
+            paths,
+            import_fixture,
+        } => window(
+            runtime::Services::new(executor.clone(), source)
+                .with_insights_paths(paths)
+                .with_import_fixture(import_fixture),
+        ),
+    };
     gpui_kit::application()
         .with_assets(assets::AppAssets)
         .run(move |cx| {
-            init_ui(cx);
+            // 常规窗口拿到偏好后再装材质，避免先查询系统并安装一次默认背景。
+            init_kit(cx);
             cx.set_app_identity("io.github.ccr.gpui", "CCR Desktop (GPUI)");
             install_shutdown(cx, executor.clone());
-            let services = match mode {
-                runtime::LaunchMode::Benchmark(root) => {
+            let pending = match launch {
+                Launch::Benchmark(root) => {
                     cx.spawn(async move |cx| {
                         let result = match runtime::benchmark::load_services(executor, root).await {
-                            Ok(services) => open_app_window(services, cx)
+                            Ok(services) => open_app_window(PendingWindow::start(services), cx)
                                 .await
                                 .map(|_| ())
                                 .map_err(|_| "Benchmark window cannot open"),
@@ -244,7 +319,8 @@ fn run_desktop(
                     .detach();
                     return;
                 }
-                runtime::LaunchMode::Probe => {
+                Launch::Probe => {
+                    material::init(cx);
                     let options = window_options(None, cx);
                     if let Err(error) = gpui_kit::open_window(options, cx, |window, cx| {
                         cx.new(|cx| probe::Probe::new(window, cx))
@@ -256,34 +332,12 @@ fn run_desktop(
                     cx.activate(true);
                     return;
                 }
-                #[cfg(feature = "native-checkin-fixture")]
-                runtime::LaunchMode::CheckinFixture(source) => {
-                    runtime::Services::new(executor, source).with_checkin_loopback_fixture()
-                }
-                #[cfg(feature = "native-sync-fixture")]
-                runtime::LaunchMode::SyncFixture(source) => {
-                    runtime::Services::new(executor, source).with_sync_loopback_fixture()
-                }
-                runtime::LaunchMode::App(source) => {
-                    let mut services = app_services(executor, source);
-                    if !services.is_fixture()
-                        && let Some(paths) = runtime::insights::local_insights_paths()
-                    {
-                        services = services.with_insights_paths(paths);
-                    }
-                    services
-                }
-                runtime::LaunchMode::AppWithInsights {
-                    source,
-                    paths,
-                    import_fixture,
-                } => runtime::Services::new(executor, source)
-                    .with_insights_paths(paths)
-                    .with_import_fixture(import_fixture),
+                Launch::Window(pending) => *pending,
             };
-            *ssh_services.lock().unwrap_or_else(|p| p.into_inner()) = Some(services.clone());
+            *ssh_services.lock().unwrap_or_else(|p| p.into_inner()) =
+                Some(pending.services.clone());
             cx.spawn(async move |cx| {
-                if let Err(error) = open_app_window(services, cx).await {
+                if let Err(error) = open_app_window(pending, cx).await {
                     window_failed.store(true, std::sync::atomic::Ordering::Relaxed);
                     eprintln!("Unable to open CCR Desktop (GPUI): {error}");
                     cx.update(|cx| cx.quit());

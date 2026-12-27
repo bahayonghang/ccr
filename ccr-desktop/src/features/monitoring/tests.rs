@@ -73,6 +73,20 @@ async fn monitoring_filters_real_main_events_and_suspension_detaches_without_pol
         assert!(!labels.contains("fixture-secret-sentinel"));
         assert!(window.try_find("global-monitoring").is_some());
         assert!(labels.contains("0 / 2048"));
+        // 指标不能只画在屏幕上：没有事件时，读屏也需要明确的缓存和任务读数。
+        for (en, zh) in [
+            ("Buffered events: ", "内存事件: "),
+            ("Tasks incl. refresh: ", "任务（含刷新）: "),
+            ("Payload bytes: ", "载荷字节: "),
+        ] {
+            assert!(
+                labels.lines().any(|line| line
+                    .strip_prefix(en)
+                    .or_else(|| line.strip_prefix(zh))
+                    .is_some_and(|value| value.starts_with(|c: char| c.is_ascii_digit()))),
+                "missing accessible metric: {en}"
+            );
+        }
         assert!(labels.contains("Unavailable") || labels.contains("不可用"));
         assert_eq!(latency.lock().unwrap().snapshot().sample_count, 0);
         assert_eq!(

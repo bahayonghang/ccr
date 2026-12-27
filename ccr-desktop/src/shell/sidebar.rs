@@ -111,7 +111,7 @@ impl SidebarView {
             shell,
             brand: std::sync::Arc::new(gpui_kit::Image::from_bytes(
                 gpui_kit::ImageFormat::Png,
-                include_bytes!("../../../ccr-ui/public/icons/icon.png").to_vec(),
+                include_bytes!("../../assets/sidebar-mark.png").to_vec(),
             )),
             route_focus: ROUTE_GROUPS
                 .iter()

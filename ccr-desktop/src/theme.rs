@@ -92,12 +92,11 @@ impl gpui_kit::Global for FontCatalog {}
 
 pub fn font_catalog(cx: &mut App) -> &[String] {
     if cx.try_global::<FontCatalog>().is_none() {
+        // GPUI 已按名字排序去重；过滤不改变顺序，两个选择器直接借用此目录。
         let mut names = cx.text_system().all_font_names();
         names.retain(|name| {
             !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
         });
-        names.sort();
-        names.dedup();
         cx.set_global(FontCatalog(names));
     }
     &cx.global::<FontCatalog>().0
@@ -116,10 +115,11 @@ pub fn data_row_height(base: f32, cx: &App) -> Pixels {
 }
 
 pub fn apply_typography(value: &crate::runtime::preferences::TypographyPreferences, cx: &mut App) {
-    let names = font_catalog(cx).to_vec();
+    font_catalog(cx);
+    let names = &cx.global::<FontCatalog>().0;
     let available = |name: &Option<String>| {
         name.as_ref()
-            .filter(|name| names.contains(name))
+            .filter(|name| names.binary_search(name).is_ok())
             .cloned()
             .map(gpui_kit::SharedString::from)
     };
@@ -133,7 +133,11 @@ pub fn apply_typography(value: &crate::runtime::preferences::TypographyPreferenc
             "Cascadia Mono",
         ]
         .into_iter()
-        .find(|candidate| names.iter().any(|name| name == candidate))
+        .find(|candidate| {
+            names
+                .binary_search_by(|name| name.as_str().cmp(candidate))
+                .is_ok()
+        })
         .map(gpui_kit::SharedString::from)
         .unwrap_or_else(|| Theme::global(cx).mono_font_family.clone())
     });
@@ -168,7 +172,11 @@ fn native_font(cx: &App) -> gpui_kit::SharedString {
     let candidates = ["Noto Sans", "DejaVu Sans", "Liberation Sans", "Arial"];
     candidates
         .into_iter()
-        .find(|candidate| names.iter().any(|name| name == candidate))
+        .find(|candidate| {
+            names
+                .binary_search_by(|name| name.as_str().cmp(candidate))
+                .is_ok()
+        })
         .map(gpui_kit::SharedString::from)
         .unwrap_or_else(|| Theme::global(cx).font_family.clone())
 }
@@ -1060,7 +1068,7 @@ pub fn init(cx: &mut App) {
 
 fn log_font_diagnostics(cx: &App) {
     if std::env::var_os("CCR_GPUI_FONT_DIAGNOSTICS").is_some()
-        && !cx.text_system().all_font_names().is_empty()
+        && !cx.global::<FontCatalog>().0.is_empty()
     {
         let font = body_font(cx);
         let resolved = cx

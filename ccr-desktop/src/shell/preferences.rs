@@ -186,7 +186,7 @@ impl Shell {
         // 只在解析结果变化时切换窗口背景；重装 token 链后再恢复字体与字号。
         material::refresh(material_request, window, cx);
         theme::apply_typography(&self.typography, cx);
-        self.settings_nav.sync_fonts(window, cx);
+        self.settings_nav.sync_language(window, cx);
         // Menu labels follow the same language owner as the window.
         cx.set_menus(vec![gpui_kit::Menu::new("CCR").items([
             gpui_kit::MenuItem::action(text(cx, "Quit CCR", "退出 CCR"), close::Quit),

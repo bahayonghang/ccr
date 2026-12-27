@@ -66,51 +66,64 @@ impl FontSlot {
     }
 }
 
-#[derive(Clone)]
-pub(super) struct FontChoice {
-    /// `None` is the system default.
-    family: Option<String>,
-    /// Shown only for the system default entry.
-    label: SharedString,
+// 第 0 行始终是当前语言的系统默认项，其余行直接索引进程字体目录。
+fn families(cx: &App) -> &[String] {
+    &cx.global::<theme::FontCatalog>().0
 }
 
-impl FontChoice {
-    fn title(&self) -> SharedString {
-        self.family
-            .clone()
-            .map(SharedString::from)
-            .unwrap_or_else(|| self.label.clone())
+fn default_title(cx: &App) -> &'static str {
+    text(cx, "System default", "系统默认")
+}
+
+fn title(cx: &App, item: usize) -> SharedString {
+    if item == 0 {
+        default_title(cx).into()
+    } else {
+        families(cx)[item - 1].clone().into()
     }
 }
 
-/// "System default" followed by the installed families.
-pub(super) fn font_choices(cx: &App) -> Vec<FontChoice> {
-    std::iter::once(FontChoice {
-        family: None,
-        label: text(cx, "System default", "系统默认").into(),
-    })
-    .chain(
-        cx.global::<theme::FontCatalog>()
-            .0
-            .iter()
-            .cloned()
-            .map(|name| FontChoice {
-                family: Some(name),
-                label: SharedString::default(),
-            }),
-    )
-    .collect()
+fn current(cx: &App, family: Option<&String>) -> usize {
+    family
+        .and_then(|name| families(cx).binary_search(name).ok())
+        .map_or(0, |index| index + 1)
 }
 
-/// Indices of the choices whose title contains `query`, ignoring case.
-fn matching(items: &[FontChoice], query: &str) -> Vec<usize> {
-    let needle = query.to_lowercase();
-    items
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| needle.is_empty() || item.title().to_lowercase().contains(&needle))
-        .map(|(index, _)| index)
-        .collect()
+// 空查询是恒等映射，虚拟列表只需行数，不需要为每个字体保存下标。
+enum Matches {
+    All(usize),
+    Filtered(Vec<usize>),
+}
+
+impl Matches {
+    fn new(cx: &App, query: &str) -> Self {
+        if query.is_empty() {
+            return Self::All(families(cx).len() + 1);
+        }
+        let needle = query.to_lowercase();
+        Self::Filtered(
+            std::iter::once(default_title(cx))
+                .chain(families(cx).iter().map(String::as_str))
+                .enumerate()
+                .filter(|(_, name)| name.to_lowercase().contains(&needle))
+                .map(|(index, _)| index)
+                .collect(),
+        )
+    }
+
+    fn len(&self) -> usize {
+        match self {
+            Self::All(count) => *count,
+            Self::Filtered(indices) => indices.len(),
+        }
+    }
+
+    fn item(&self, row: usize) -> Option<usize> {
+        match self {
+            Self::All(count) => (row < *count).then_some(row),
+            Self::Filtered(indices) => indices.get(row).copied(),
+        }
+    }
 }
 
 pub(super) struct FontPicker {
@@ -149,11 +162,10 @@ enum PickerKey {
     Unhandled,
 }
 
-/// Both pickers plus the shared choice list.
+/// Interaction state for the two font menus.
 pub(super) struct FontPickers {
     ui: FontPicker,
     mono: FontPicker,
-    items: Vec<FontChoice>,
     _focus_out: [Subscription; 2],
 }
 
@@ -171,7 +183,6 @@ impl FontPickers {
         Self {
             ui,
             mono,
-            items: font_choices(cx),
             _focus_out: focus_out,
         }
     }
@@ -190,25 +201,9 @@ impl FontPickers {
         }
     }
 
-    /// Rebuild the localized "System default" entry.
-    pub(super) fn relocalize(&mut self, cx: &App) {
-        self.items = font_choices(cx);
-    }
-
     /// Whether either font picker menu is currently open.
     pub(super) fn any_open(&self) -> bool {
         self.ui.open || self.mono.open
-    }
-
-    /// Row of the current family, or "System default" when it is not installed.
-    fn current(&self, family: Option<&String>) -> usize {
-        family
-            .and_then(|name| {
-                self.items
-                    .iter()
-                    .position(|item| item.family.as_ref() == Some(name))
-            })
-            .unwrap_or(0)
     }
 
     /// Open `slot` with `current` highlighted; returns the menu focus handle.
@@ -237,10 +232,10 @@ impl FontPickers {
 
     /// Apply a key to the open menu of `slot`: move the highlight or edit the
     /// filter here, and report a choice or a close to the shell.
-    fn key(&mut self, slot: FontSlot, event: &KeyDownEvent) -> PickerKey {
-        let matches = matching(&self.items, &self.picker(slot).query);
+    fn key(&mut self, slot: FontSlot, event: &KeyDownEvent, cx: &App) -> PickerKey {
         let key = event.keystroke.key.as_str();
         let picker = self.picker(slot);
+        let matches = Matches::new(cx, &picker.query);
         match flyout::menu_key(
             key,
             picker.highlight,
@@ -254,8 +249,8 @@ impl FontPickers {
                 PickerKey::Handled
             }
             MenuKey::Activate(row) => matches
-                .get(row)
-                .map_or(PickerKey::Handled, |item| PickerKey::Choose(*item)),
+                .item(row)
+                .map_or(PickerKey::Handled, PickerKey::Choose),
             MenuKey::Close => PickerKey::Close,
             MenuKey::Ignore => {
                 let modifiers = &event.keystroke.modifiers;
@@ -277,7 +272,7 @@ impl FontPickers {
                 } else {
                     return PickerKey::Unhandled;
                 }
-                let found = !matching(&self.items, &query).is_empty();
+                let found = Matches::new(cx, &query).len() != 0;
                 let picker = self.picker_mut(slot);
                 picker.query = query;
                 picker.highlight = found.then_some(0);
@@ -299,12 +294,8 @@ impl Shell {
     ) -> Div {
         let fonts = &self.settings_nav.fonts;
         let picker = fonts.picker(slot);
-        let current = fonts.current(slot.family(&self.typography));
-        let value = fonts
-            .items
-            .get(current)
-            .map(FontChoice::title)
-            .unwrap_or_default();
+        let current = current(cx, slot.family(&self.typography));
+        let value = title(cx, current);
         let disabled = !self.preferences_loaded || self.preferences_closing;
         let trigger = Button::new(id)
             .role(gpui_kit::Role::ComboBox)
@@ -364,7 +355,7 @@ impl Shell {
     ) -> impl IntoElement + use<> {
         let fonts = &self.settings_nav.fonts;
         let picker = fonts.picker(slot);
-        let matches = matching(&fonts.items, &picker.query);
+        let matches = Matches::new(cx, &picker.query);
         let rows = matches.len();
         let highlight = picker.highlight;
         let filter = if picker.query.is_empty() {
@@ -393,7 +384,7 @@ impl Shell {
                 rows,
                 cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                     range
-                        .filter_map(|row| matches.get(row).map(|item| (row, *item)))
+                        .filter_map(|row| matches.item(row).map(|item| (row, item)))
                         .map(|(row, item)| {
                             this.font_option(
                                 slot,
@@ -452,13 +443,7 @@ impl Shell {
         current: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let title = self
-            .settings_nav
-            .fonts
-            .items
-            .get(item)
-            .map(FontChoice::title)
-            .unwrap_or_default();
+        let title = title(cx, item);
         let layers = theme::layers(cx);
         div()
             .id(SharedString::from(format!("{id}-option-{item}")))
@@ -520,7 +505,7 @@ impl Shell {
         self.settings_nav.close_all_dropdowns(window, cx);
         self.close_font_picker(slot.other(), false, window, cx);
         let fonts = &mut self.settings_nav.fonts;
-        let current = fonts.current(slot.family(&self.typography));
+        let current = current(cx, slot.family(&self.typography));
         let menu = fonts.open(slot, current);
         window.focus(&menu, cx);
         cx.notify();
@@ -551,14 +536,13 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(font) = self
-            .settings_nav
-            .fonts
-            .items
-            .get(item)
-            .map(|item| item.family.clone())
-        else {
-            return;
+        let font = if item == 0 {
+            None
+        } else {
+            let Some(name) = families(cx).get(item - 1) else {
+                return;
+            };
+            Some(name.clone())
         };
         self.close_font_picker(slot, true, window, cx);
         let mut value = self.preference_snapshot(cx);
@@ -573,7 +557,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.settings_nav.fonts.key(slot, event) {
+        match self.settings_nav.fonts.key(slot, event, cx) {
             PickerKey::Choose(item) => self.choose_font(slot, item, window, cx),
             PickerKey::Close => self.close_font_picker(slot, true, window, cx),
             PickerKey::Handled => {}

@@ -1,7 +1,5 @@
 //! Typed, explicit-path insights reads through the application-owned bounded executor.
 use ccr_app::environments::EnvironmentPolicy;
-#[cfg(test)]
-use ccr_app::runtime::EnvironmentId;
 pub mod capabilities;
 pub mod claude_workbench;
 pub mod data_status;
@@ -13,7 +11,7 @@ pub mod remote;
 pub mod session_operations;
 use super::Services;
 use ccr_app::{
-    runtime::{AdmissionError, Completion, RequestKey, TaskSubscription},
+    runtime::{AdmissionError, Completion, EnvironmentId, Platform, RequestKey, TaskSubscription},
     sessions::{
         self, SessionDetail, SessionError, SessionListRequest, SessionPage,
         archive_index::{ArchiveCoverage, ArchiveIndex, SessionWindow, read_session_window},
@@ -38,7 +36,6 @@ use ccr_usage::{
 };
 use chrono::{DateTime, NaiveDate, Utc};
 use std::{
-    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -239,15 +236,16 @@ fn workbench_platforms(series: Vec<SourceDailySeries>, dates: &[String]) -> Vec<
     series
         .into_iter()
         .map(|source| {
-            let by_date: BTreeMap<&str, i64> = source
-                .days
-                .iter()
-                .map(|day| (day.date.as_str(), day.requests))
-                .collect();
+            // 投影已按日归并并升序输出，和窗口日期同步前进即可，不再为每个平台重建索引。
+            let mut days = source.days.iter().peekable();
             WorkbenchPlatform {
                 requests_by_day: dates
                     .iter()
-                    .map(|date| by_date.get(date.as_str()).copied().unwrap_or(0))
+                    .map(|date| {
+                        while days.next_if(|day| day.date < *date).is_some() {}
+                        days.next_if(|day| day.date == *date)
+                            .map_or(0, |day| day.requests)
+                    })
                     .collect(),
                 id: source.source,
                 requests: source.requests,
@@ -335,6 +333,62 @@ pub struct InsightsRequests {
     session_feedback_scope: Arc<()>,
     remote: Arc<Mutex<Option<Arc<sessions::remote::SessionSnapshot>>>>,
 }
+
+pub(crate) const INITIAL_DAYS: u16 = 7;
+
+type WorkbenchRead = TaskSubscription<Arc<WorkbenchReport>, InsightsError>;
+
+/// A single local read owned by the opening window, never a shared result cache.
+pub(crate) struct InitialWorkbench {
+    read: WorkbenchRead,
+    date: NaiveDate,
+    index: tokio::sync::watch::Receiver<index::Snapshot>,
+    import: tokio::sync::watch::Receiver<Arc<import::Snapshot>>,
+}
+
+impl InitialWorkbench {
+    pub(crate) fn start(requests: &InsightsRequests, saved: &EnvironmentId) -> Option<Self> {
+        if !matches!(saved, EnvironmentId::Local(_))
+            || *saved != requests.environment()
+            || !requests.configured()
+            || requests.services.opens_fixture_settings()
+        {
+            return None;
+        }
+        // 先订阅再派发。窗口接手前的导入或索引变动都使这次首读失效。
+        let index = requests.observe_index();
+        let import = requests.observe_import();
+        let date = requests.report_clock().date();
+        let key = RequestKey {
+            environment: saved.clone(),
+            platform: Platform::Claude,
+            generation: 0,
+            request_id: 0,
+        };
+        let read = requests.load_workbench(key, INITIAL_DAYS).ok()?;
+        Some(Self {
+            read,
+            date,
+            index,
+            import,
+        })
+    }
+
+    pub(crate) fn take_if_current(
+        self,
+        key: &RequestKey,
+        days: u16,
+        date: NaiveDate,
+    ) -> Option<WorkbenchRead> {
+        (self.read.key().environment == key.environment
+            && days == INITIAL_DAYS
+            && self.date == date
+            && matches!(self.index.has_changed(), Ok(false))
+            && matches!(self.import.has_changed(), Ok(false)))
+        .then_some(self.read)
+    }
+}
+
 impl InsightsRequests {
     pub fn environment(&self) -> ccr_app::runtime::EnvironmentId {
         self.services.environment()
@@ -613,7 +667,8 @@ impl InsightsRequests {
 
     fn read_workbench(&self, days: u16) -> Result<WorkbenchReport, InsightsError> {
         let paths = self.paths.as_ref().ok_or(InsightsError::Unconfigured)?;
-        let dashboard = ccr_usage::open_dashboard(AppPaths::from_root(paths.usage_root.clone()))?;
+        let dashboard =
+            ccr_usage::Dashboard::open_for_scan(AppPaths::from_root(paths.usage_root.clone()))?;
         let days = days.clamp(1, 366);
         let clock = self.report_clock();
         let as_of = clock.date();

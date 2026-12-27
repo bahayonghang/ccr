@@ -18,7 +18,7 @@ use crate::{
     },
     locales::Language,
     runtime::insights::{
-        InsightsError, InsightsRequests, WorkbenchReport,
+        INITIAL_DAYS, InitialWorkbench, InsightsError, InsightsRequests, WorkbenchReport,
         data_status::{SessionArchiveStatus, UsageDataStatus},
     },
     theme,
@@ -107,6 +107,7 @@ struct CachedSshKpis {
 
 pub struct OverviewView {
     requests: InsightsRequests,
+    initial: Option<InitialWorkbench>,
     fixture: bool,
     /// 范围胶囊的选择：读取进行中是目标范围，其余时候就是当前内容的范围。
     days: u16,
@@ -158,11 +159,25 @@ impl gpui_kit::EventEmitter<UsageReloaded> for OverviewView {}
 
 impl OverviewView {
     pub fn new(services: crate::runtime::Services, cx: &mut Context<Self>) -> Self {
+        Self::with_requests(
+            services.is_fixture(),
+            InsightsRequests::new(&services),
+            None,
+            cx,
+        )
+    }
+
+    pub(crate) fn with_requests(
+        fixture: bool,
+        requests: InsightsRequests,
+        initial: Option<InitialWorkbench>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         chart::bind_exact_table_keys(cx);
-        let requests = InsightsRequests::new(&services);
         Self {
-            fixture: services.is_fixture(),
-            days: 7,
+            fixture,
+            initial,
+            days: INITIAL_DAYS,
             error: (!requests.configured()).then_some(MISSING),
             environment: requests.environment(),
             requests,
@@ -330,7 +345,18 @@ impl OverviewView {
         self.gate.replace(key.clone());
         self.loading = true;
         let days = self.days;
-        match self.requests.load_workbench(key.clone(), days) {
+        // 常驻监听已就绪，首读只交接一次；后续切换和重读仍以当前代次为准。
+        let initial = self
+            .initial
+            .take()
+            .and_then(|read| read.take_if_current(&key, days, self.requests.report_clock().date()));
+        // 开窗期间已完成的首读直接进入首帧；未完成时仍由原订阅接收，不等、不重发。
+        if let Some(result) = initial.as_ref().and_then(TaskSubscription::terminal) {
+            self.receive(&key, result.as_ref(), cx);
+            return;
+        }
+        let read = initial.map_or_else(|| self.requests.load_workbench(key.clone(), days), Ok);
+        match read {
             Ok(mut subscription) => {
                 self.task = Some(cx.spawn(async move |weak, cx| {
                     while let Some(event) = subscription.next().await {

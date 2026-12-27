@@ -5,7 +5,7 @@ use crate::{
         Services,
         monitoring::{Error, Report, Requests},
     },
-    shell::semantics,
+    shell::semantics::{self, NamedText},
     theme,
 };
 use ccr_app::runtime::{Completion, Platform, RequestKey, TaskEvent};
@@ -233,6 +233,7 @@ impl MonitoringView {
                     )
                     .child(semantics::button(
                         Button::new("monitoring-refresh")
+                            .primary()
                             .label(text(cx, "Refresh monitoring", "刷新监控"))
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                         self.busy,
@@ -244,87 +245,80 @@ impl MonitoringView {
     }
     #[inline(never)]
     fn metrics(&self, cx: &App) -> gpui_kit::AnyElement {
-        let mut line = div()
+        let panel = div()
             .id("monitoring-metrics")
             .test_support()
             .flex()
             .flex_col()
+            .flex_shrink_0()
             .gap(px(theme::CONTROL_GAP))
-            .py(px(theme::CONTROL_GAP))
+            .py(px(theme::SECTION_GAP))
             .border_t_1()
             .border_b_1()
             .border_color(cx.theme().border);
-        if let Some(report) = &self.report {
-            let metrics = &report.metrics;
-            let rss = metrics
-                .process_rss_bytes
-                .map(|bytes| format!("{:.1} MiB", bytes as f64 / 1_048_576.))
-                .unwrap_or_else(|| text(cx, "Unavailable", "不可用").into());
-            line = line
-                .child(format!(
-                    "{}: {}    {}: {rss}",
-                    text(
-                        cx,
-                        "Tracked operations (including this refresh)",
-                        "持有的操作（包括本次刷新）"
-                    ),
-                    metrics.active_tasks,
-                    text(cx, "Process resident memory", "进程驻留内存")
-                ))
-                .child(format!(
-                    "{}: {} / 500    {}: {} / 524288    {}: {}",
-                    text(cx, "Buffered events", "内存事件"),
-                    metrics.retained_entries,
-                    text(cx, "Payload bytes", "载荷字节"),
-                    metrics.retained_payload_bytes,
-                    text(cx, "Evicted events", "已淘汰事件"),
-                    metrics.evicted_entries
-                ));
-            let latency = metrics.usage_report_latency;
-            let p95 = latency
-                .p95_ms
-                .map(|value| format!("{value:.3} ms"))
-                .unwrap_or_else(|| text(cx, "Unavailable", "不可用").into());
-            let latency_label = format!(
-                "{}: {p95} · {}: {} / 2048",
-                text(cx, "Usage page read p95", "Usage 页面读取 p95（成功样本）"),
-                text(cx, "Retained samples", "留存样本"),
-                latency.sample_count
-            );
-            let ssh_label = format!(
-                "{}: {} / 1 · {}",
-                text(cx, "Retained SSH sessions", "持有的 SSH 会话"),
-                metrics.retained_ssh_sessions,
+        let Some(report) = &self.report else {
+            let status = if self.busy {
+                text(cx, "Reading metrics…", "正在读取运行指标…")
+            } else {
                 text(
                     cx,
-                    "Sessions retained by this app; availability is not verified",
-                    "本应用保留的会话，不代表连接可用"
+                    "Refresh to read runtime metrics.",
+                    "刷新后读取运行指标。",
                 )
-            );
-            line = line
+            };
+            return panel.child(status).into_any_element();
+        };
+        let metrics = &report.metrics;
+        let unavailable = || text(cx, "Unavailable", "不可用").to_owned();
+        let rss = metrics
+            .process_rss_bytes
+            .map(|bytes| format!("{:.1} MiB", bytes as f64 / 1_048_576.))
+            .unwrap_or_else(unavailable);
+        let latency = metrics.usage_report_latency;
+        let p95 = latency
+            .p95_ms
+            .map(|value| format!("{value:.3} ms"))
+            .unwrap_or_else(unavailable);
+        let row = || {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(theme::SECTION_GAP))
+        };
+        let stat = |id: &'static str, label: &'static str, value: String| {
+            div()
+                .id(id)
+                .test_support()
+                .named_text(format!("{label}: {value}"))
+                .flex()
+                .items_center()
+                .gap(px(theme::CONTROL_GAP))
+                .child(div().text_color(cx.theme().muted_foreground).child(label))
                 .child(
                     div()
-                        .id("monitoring-usage-latency")
-                        .test_support()
-                        .aria_label(latency_label.clone())
-                        .child(latency_label),
+                        .font_features(theme::tabular_figures())
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .child(value),
                 )
-                .child(
-                    div()
-                        .id("monitoring-ssh-retained")
-                        .test_support()
-                        .aria_label(ssh_label.clone())
-                        .child(ssh_label),
-                );
-        } else {
-            line = line.child(text(
-                cx,
-                "Refresh to read runtime metrics.",
-                "刷新后读取运行指标。",
-            ));
-        }
-        line.child(div().text_size(crate::theme::text_size(theme::META_SIZE)).text_color(cx.theme().muted_foreground)
-            .child(text(cx,"The latest at most 2048 successful Usage page reports, with the database already open. Excludes Home/Workbench, database opening, queueing, rendering and failed reads. These samples do not establish benchmark performance.","最近最多 2048 次成功的 Usage 页面报表处理（DB 已打开），不含 Home/Workbench、开库、排队、渲染与失败读取；这些样本不证明性能基准达标。"))).into_any_element()
+        };
+        panel
+            .child(row()
+                .child(stat("monitoring-rss", text(cx, "Process RSS", "进程驻留内存"), rss))
+                .child(stat("monitoring-active", text(cx, "Tasks incl. refresh", "任务（含刷新）"), metrics.active_tasks.to_string()))
+                .child(stat("monitoring-ssh-retained", text(cx, "SSH retained, not verified", "保留的 SSH 会话（未验证连接）"), format!("{} / 1", metrics.retained_ssh_sessions))))
+            .child(row()
+                .child(stat("monitoring-buffered", text(cx, "Buffered events", "内存事件"), format!("{} / 500", metrics.retained_entries)))
+                .child(stat("monitoring-payload", text(cx, "Payload bytes", "载荷字节"), format!("{} / 524288", metrics.retained_payload_bytes)))
+                .child(stat("monitoring-evicted", text(cx, "Evicted", "已淘汰事件"), metrics.evicted_entries.to_string())))
+            .child(row()
+                .child(stat("monitoring-usage-latency", text(cx, "Usage read p95", "用量页读取 p95"), p95))
+                .child(stat("monitoring-usage-samples", text(cx, "Successful samples", "成功样本"), format!("{} / 2048", latency.sample_count))))
+            .child(div()
+                .text_size(theme::text_size(theme::META_SIZE))
+                .text_color(cx.theme().muted_foreground)
+                .child(text(cx, "Only successful Usage reports after opening the database. Excludes Overview, Workbench, queueing and rendering. Not a benchmark.", "仅统计开库后成功读取的用量报表，不含概览、工作台、排队和渲染时间。此值不代表基准成绩。")))
+            .into_any_element()
     }
     fn row(&self, entry: &MonitoringEntry, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let id = entry.id.clone();
@@ -474,6 +468,7 @@ impl MonitoringView {
 impl MonitoringView {
     // 标题与外壳 lens 胶囊同一行；无胶囊（独立测试）时只渲染标题。
     fn heading(&self, cx: &App) -> gpui_kit::Div {
+        let title = text(cx, "Global monitoring", "全局监控");
         let mut row = div()
             .flex()
             .flex_wrap()
@@ -481,9 +476,13 @@ impl MonitoringView {
             .gap(px(theme::SECTION_GAP))
             .child(
                 div()
+                    .id("monitoring-heading")
+                    .role(gpui_kit::Role::Heading)
+                    .aria_level(1)
+                    .aria_label(title)
                     .text_size(crate::theme::text_size(theme::TITLE_SIZE))
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child(text(cx, "Global monitoring", "全局监控")),
+                    .child(title),
             );
         if let Some(lens) = &self.lens {
             row = row.child(lens.clone());
@@ -493,11 +492,31 @@ impl MonitoringView {
 }
 impl Render for MonitoringView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut root = div().id("global-monitoring").test_support().track_focus(&self.focus).tab_stop(false)
-            .flex().flex_col().size_full().overflow_y_scroll().p(px(theme::CONTENT_PADDING)).gap(px(theme::SECTION_GAP))
+        let mut root = div()
+            .id("global-monitoring")
+            .test_support()
+            .track_focus(&self.focus)
+            .tab_stop(false)
+            .flex()
+            .flex_col()
+            .size_full()
+            .overflow_y_scroll()
+            .p(px(theme::CONTENT_PADDING))
+            .gap(px(theme::SECTION_GAP))
             .child(self.heading(cx))
-            .child(text(cx,"Captured main-database logs and this application's real lifecycle events. Refresh is explicit; hidden pages do not poll.","读取捕获的主数据库日志及本应用实际产生的生命周期事件。需要手动刷新，隐藏页面不轮询。"))
-            .child(self.controls(cx)).child(self.metrics(cx)).child(self.system.clone());
+            .child(
+                div()
+                    .text_size(theme::text_size(theme::META_SIZE))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text(
+                        cx,
+                        "Database logs and app events. Refresh manually; no background polling.",
+                        "主数据库日志与应用事件需手动刷新，后台不轮询。",
+                    )),
+            )
+            .child(self.controls(cx))
+            .child(self.metrics(cx))
+            .child(self.system.clone());
         if let Some(view) = &self.benchmark {
             root = root.child(view.clone());
         }

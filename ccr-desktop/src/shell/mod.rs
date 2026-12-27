@@ -218,9 +218,10 @@ impl Shell {
     }
 
     pub fn new(services: Services, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::build(services, None, window, cx)
+        Self::build(services, None, None, window, cx)
     }
 
+    #[cfg(test)]
     pub(crate) fn new_with_preferences(
         services: Services,
         preferences: Result<
@@ -230,10 +231,10 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::build(services, Some(preferences), window, cx)
+        Self::build(services, Some(preferences), None, window, cx)
     }
 
-    fn build(
+    pub(crate) fn build(
         services: Services,
         preferences: Option<
             Result<
@@ -241,6 +242,7 @@ impl Shell {
                 crate::runtime::preferences::PreferencesError,
             >,
         >,
+        initial: Option<crate::InitialOverview>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -346,8 +348,15 @@ impl Shell {
                 this.go(Destination::Usage, Lens::Install, window, cx)
             },
         );
-        let overview =
-            cx.new(|cx| crate::features::overview::OverviewView::new(services.clone(), cx));
+        let overview = cx.new(|cx| {
+            use crate::features::overview::OverviewView;
+            match initial {
+                Some((requests, read)) => {
+                    OverviewView::with_requests(services.is_fixture(), requests, Some(read), cx)
+                }
+                None => OverviewView::new(services.clone(), cx),
+            }
+        });
         let insights =
             cx.new(|cx| crate::features::insights::InsightsView::new(services.clone(), window, cx));
         let usage_notice = usage_notice::UsageNoticeWatch::new(&services, &overview, &insights, cx);
@@ -432,9 +441,7 @@ impl Shell {
             _window_bounds: window_bounds,
             reveal_preferences_after_save: false,
             fixture: services.is_fixture(),
-            fixture_settings: services.allow_fixture_settings(
-                std::env::var_os("CCR_FIXTURE_SETTINGS").is_some_and(|value| value == "1"),
-            ),
+            fixture_settings: services.opens_fixture_settings(),
             slow_fixture: services.is_slow_fixture(),
             sidebar,
             usage_notice,
@@ -945,7 +952,9 @@ impl Shell {
         }
         let layout_key =
             page_header::ToolbarLayoutKey::for_window(self.destination, platform_mode, window, cx);
-        if let Some(height) = self.lens_bar.read(cx).measured_toolbar_height(layout_key) {
+        if !window.is_a11y_active()
+            && let Some(height) = self.lens_bar.read(cx).measured_toolbar_height(layout_key)
+        {
             Some(
                 self.lens_bar
                     .clone()
@@ -1217,12 +1226,26 @@ impl Render for Shell {
         let sidebar_width = theme::sidebar_width(window.viewport_size().width);
         // 诊断跳过材质时，材质入口已强制安装不透明链，这里只读当前链。
         let sheet_bg = theme::layers(cx).sheet.color();
-        let navigation = self.sidebar.clone().cached(
-            gpui_kit::StyleRefinement::default()
+        // 缓存命中只重放绘制，不能为本帧重建无障碍节点。读屏连接时保留实体和几何，
+        // 但让侧栏和工具栏都参与渲染，否则更新报告后 UIA 会失去整组导航按钮。
+        let navigation = if window.is_a11y_active() {
+            div()
                 .w(px(sidebar_width))
                 .h_full()
-                .flex_shrink_0(),
-        );
+                .flex_shrink_0()
+                .child(self.sidebar.clone())
+                .into_any_element()
+        } else {
+            self.sidebar
+                .clone()
+                .cached(
+                    gpui_kit::StyleRefinement::default()
+                        .w(px(sidebar_width))
+                        .h_full()
+                        .flex_shrink_0(),
+                )
+                .into_any_element()
+        };
         let tools = if diag.skip_chrome {
             None
         } else {
