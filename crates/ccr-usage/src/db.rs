@@ -1,3 +1,5 @@
+mod insight_buckets;
+
 use chrono::{NaiveDate, SecondsFormat};
 use rusqlite::{Connection, OpenFlags, ToSql, params_from_iter, types::Value};
 
@@ -287,6 +289,14 @@ impl Dashboard {
             capabilities,
             local_zone: ResolvedZone::local()?,
         })
+    }
+
+    /// Opens a short-lived read-only dashboard for sequential projections.
+    /// The smaller page cache is local to this connection, not a database setting.
+    pub fn open_for_scan(paths: AppPaths) -> Result<Self, UsageError> {
+        let dashboard = Self::open(paths)?;
+        dashboard.conn.pragma_update(None, "cache_size", -512)?;
+        Ok(dashboard)
     }
 
     // provider filter 附着在任意查询上时都要求 ProviderBreakdown 能力，
@@ -1228,9 +1238,8 @@ impl Dashboard {
 
     /// Home Insights snapshot as of the local date `as_of`.
     ///
-    /// Runs one coarse time query plus the model and project rankings over
-    /// `usage_bucket_30m`; every time dimension is derived in Rust in the
-    /// report zone of `filter.timezone`.
+    /// Reads the time series and both rankings from the same SQLite statement.
+    /// Time dimensions use the report zone of `filter.timezone`.
     pub fn insights(
         &self,
         filter: &QueryFilter,
@@ -1238,100 +1247,23 @@ impl Dashboard {
     ) -> Result<InsightsPayload, UsageError> {
         self.ensure_feature_for_filter(FeatureKey::Insights, filter)?;
         let zone = self.zone(filter.timezone);
-        let schema_version = self.schema_version();
-
-        // Q1：按 (桶, 存储来源) 粗分组，本地日/小时/周在 Rust 侧换算；
-        // 来源键在 Rust 侧归一（antigravity_app→antigravity、omp→pi，未知来源保留原值）。
-        let time_filter = filter.bucket_filter(None, &zone, schema_version)?;
-        let time_sql = format!(
-            r#"
-            SELECT
-                hour_start,
-                source,
-                COALESCE(SUM(event_count), 0),
-                COALESCE(SUM(total_tokens), 0)
-            FROM usage_bucket_30m
-            {}
-            GROUP BY hour_start, source
-        "#,
-            time_filter.where_sql()
+        let filter = filter.bucket_filter(None, &zone, self.schema_version())?;
+        // 只按时间索引扫描；同一时间的来源由 Buckets 归并，避免 SQLite 逐桶临时排序。
+        let sql = format!(
+            "SELECT hour_start, source, COALESCE(event_count, 0), COALESCE(total_tokens, 0),
+                    COALESCE(model, ''), COALESCE(project_hash, ''), COALESCE(project_label, '')
+             FROM usage_bucket_30m {}
+             ORDER BY hour_start",
+            filter.where_sql()
         );
-        let mut stmt = self.conn.prepare(&time_sql)?;
-        let rows = stmt
-            .query_map(params_from_iter(time_filter.param_refs()), |row| {
-                let hour_start: String = row.get(0)?;
-                let source: String = row.get(1)?;
-                Ok(TimeRow {
-                    instant: parse_stored_timestamp(&hour_start),
-                    source: canonical_source_key(&source),
-                    requests: row.get(2)?,
-                    tokens: row.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let aggregate = aggregate_time_rows(rows, &zone, as_of);
-
-        // Q2：模型榜，排除空模型名。
-        let mut model_filter = filter.bucket_filter(None, &zone, schema_version)?;
-        model_filter.push_raw("model <> ''");
-        let model_sql = format!(
-            r#"
-            SELECT model, COALESCE(SUM(event_count), 0), COALESCE(SUM(total_tokens), 0)
-            FROM usage_bucket_30m
-            {}
-            GROUP BY model
-            ORDER BY SUM(event_count) DESC, model ASC
-        "#,
-            model_filter.where_sql()
-        );
-        let mut stmt = self.conn.prepare(&model_sql)?;
-        let models = stmt
-            .query_map(params_from_iter(model_filter.param_refs()), |row| {
-                let model: String = row.get(0)?;
-                Ok(InsightsTally {
-                    label: model.clone(),
-                    key: model,
-                    requests: row.get(1)?,
-                    tokens: row.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-
-        // Q3：保留未归属分组以判断覆盖率，返回项目榜前移除该组。
-        let project_filter = filter.bucket_filter(None, &zone, schema_version)?;
-        let project_sql = format!(
-            r#"
-            SELECT
-                project_hash,
-                MAX(project_label),
-                COALESCE(SUM(event_count), 0),
-                COALESCE(SUM(total_tokens), 0)
-            FROM usage_bucket_30m
-            {}
-            GROUP BY project_hash
-            ORDER BY SUM(event_count) DESC, project_hash ASC
-        "#,
-            project_filter.where_sql()
-        );
-        let mut stmt = self.conn.prepare(&project_sql)?;
-        let mut projects = stmt
-            .query_map(params_from_iter(project_filter.param_refs()), |row| {
-                let key = row.get::<_, Option<String>>(0)?.unwrap_or_default();
-                let label = row
-                    .get::<_, Option<String>>(1)?
-                    .and_then(non_empty)
-                    .unwrap_or_else(|| key.clone());
-                Ok(InsightsTally {
-                    key,
-                    label,
-                    requests: row.get(2)?,
-                    tokens: row.get(3)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-
-        let project_attribution_complete = projects.iter().all(|project| !project.key.is_empty());
-        projects.retain(|project| !project.key.is_empty());
+        let mut buckets = insight_buckets::Buckets::default();
+        let aggregate = {
+            let mut stmt = self.conn.prepare(&sql)?;
+            let mut rows = stmt.query(params_from_iter(filter.param_refs()))?;
+            let groups = std::iter::from_fn(|| buckets.next_group(&mut rows).transpose());
+            aggregate_time_rows(groups, &zone, as_of)?
+        };
+        let (projects, models, project_attribution_complete) = buckets.rankings();
         build_payload(
             aggregate,
             &zone,
@@ -1854,6 +1786,35 @@ mod tests {
             .find(|row| row.provider.is_none())
             .expect("empty provider label should map to unattributed");
         assert_eq!(unattributed.total_tokens, 30);
+    }
+
+    #[test]
+    fn scan_cache_is_local_and_preserves_read_only_results() {
+        let temp = tempfile::TempDir::new().expect("temp dir");
+        let normal = create_provider_fixture(temp.path());
+        let cache_size = |db: &Dashboard| {
+            db.conn
+                .query_row("PRAGMA cache_size", [], |row| row.get::<_, i64>(0))
+                .expect("cache size")
+        };
+        let original = cache_size(&normal);
+        let scan = Dashboard::open_for_scan(normal.paths.clone()).expect("scan");
+        assert_eq!(cache_size(&scan), -512);
+        assert_eq!(cache_size(&normal), original);
+        let write = scan.conn.execute("CREATE TABLE probe (n INTEGER)", []);
+        assert_eq!(
+            write.expect_err("read-only").sqlite_error_code(),
+            Some(rusqlite::ErrorCode::ReadOnly)
+        );
+        let filter = QueryFilter::default();
+        let date = NaiveDate::from_ymd_opt(2026, 7, 2).expect("valid day");
+        assert_eq!(
+            scan.insights(&filter, date).expect("scan report"),
+            normal.insights(&filter, date).expect("regular report")
+        );
+        drop(scan);
+        let reopened = Dashboard::open(normal.paths.clone()).expect("reopen");
+        assert_eq!(cache_size(&reopened), original);
     }
 
     #[test]

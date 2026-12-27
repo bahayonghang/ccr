@@ -180,11 +180,11 @@ pub(crate) fn week_index(day: NaiveDate, as_of: NaiveDate) -> Option<usize> {
 ///
 /// Rows whose local date is after `as_of` (clock drift) and rows without a
 /// parseable timestamp count toward `requests`/`tokens` and source totals only.
-pub(crate) fn aggregate_time_rows(
-    rows: impl IntoIterator<Item = TimeRow>,
+pub(crate) fn aggregate_time_rows<E>(
+    rows: impl IntoIterator<Item = Result<TimeRow, E>>,
     zone: &ResolvedZone,
     as_of: NaiveDate,
-) -> InsightsTimeAggregate {
+) -> Result<InsightsTimeAggregate, E> {
     let mut aggregate = InsightsTimeAggregate {
         requests: 0,
         tokens: 0,
@@ -196,17 +196,33 @@ pub(crate) fn aggregate_time_rows(
         trend: BTreeMap::new(),
         sources: BTreeMap::new(),
     };
+    let mut previous = None;
     for row in rows {
+        let row = row?;
         aggregate.requests += row.requests;
         aggregate.tokens += row.tokens;
-        let source_total = aggregate.sources.entry(row.source.clone()).or_default();
-        source_total.0 += row.requests;
-        source_total.1 += row.tokens;
+        if let Some((requests, tokens)) = aggregate.sources.get_mut(&row.source) {
+            *requests += row.requests;
+            *tokens += row.tokens;
+        } else {
+            aggregate
+                .sources
+                .insert(row.source.clone(), (row.requests, row.tokens));
+        }
 
         let Some(instant) = row.instant else {
             continue;
         };
-        let local = zone.local_at(instant);
+        // 多来源共用同一时间桶；只复用完全相同的瞬间，不跨时区或夏令时边界推算。
+        let (local, week) = match previous {
+            Some((last, local, week)) if last == instant => (local, week),
+            _ => {
+                let local = zone.local_at(instant);
+                let week = week_index(local.date(), as_of);
+                previous = Some((instant, local, week));
+                (local, week)
+            }
+        };
         let day = local.date();
         // 晚于 as_of 的桶是时钟漂移脏数据：只计入总量，不进任何分桶。
         if day > as_of {
@@ -223,14 +239,14 @@ pub(crate) fn aggregate_time_rows(
         aggregate.hourly[local.hour() as usize] += row.requests;
         aggregate.weekday[day.weekday().num_days_from_monday() as usize] += row.requests;
         aggregate.monthly[day.month0() as usize] += row.requests;
-        if let Some(index) = week_index(day, as_of) {
+        if let Some(index) = week {
             aggregate
                 .trend
                 .entry(row.source)
                 .or_insert([0; INSIGHTS_WEEKS])[index] += row.requests;
         }
     }
-    aggregate
+    Ok(aggregate)
 }
 
 /// Consecutive active days ending at `as_of`, or at the day before when
@@ -434,7 +450,12 @@ mod tests {
 
     fn payload(rows: Vec<TimeRow>, zone: &ResolvedZone, as_of: NaiveDate) -> InsightsPayload {
         build_payload(
-            aggregate_time_rows(rows, zone, as_of),
+            aggregate_time_rows(
+                rows.into_iter().map(Ok::<_, std::convert::Infallible>),
+                zone,
+                as_of,
+            )
+            .expect("in-memory rows cannot fail"),
             zone,
             as_of,
             Vec::new(),
@@ -442,6 +463,21 @@ mod tests {
             true,
         )
         .expect("payload should build")
+    }
+
+    #[test]
+    fn failed_bucket_discards_partial_counts_and_stops_reading() {
+        let rows = [
+            Ok(row("2026-01-01T00:00:00Z", "claude", 2, 20)),
+            Err("interrupted"),
+            Ok(row("2026-01-02T00:00:00Z", "codex", 4, 40)),
+        ];
+        let mut rows = rows.into_iter();
+        assert_eq!(
+            aggregate_time_rows(&mut rows, &kolkata(), as_of()),
+            Err("interrupted")
+        );
+        assert_eq!(rows.len(), 1);
     }
 
     fn kolkata() -> ResolvedZone {
@@ -839,6 +875,78 @@ mod tests {
                     .all(|item| item.source != "antigravity_ide")
             );
             assert_eq!(snapshot.agents, 3);
+        }
+
+        #[test]
+        fn stored_groups_precede_aliases_and_positive_activity_checks() {
+            let temp = tempfile::TempDir::new().expect("temp dir");
+            let bucket = |source: &str, model: &str, label: &str, requests: i64| SeedBucket {
+                hour_start: format!("{}T08:00:00Z", as_of()),
+                source: source.into(),
+                model: model.into(),
+                project_hash: "same".into(),
+                project_label: label.into(),
+                event_count: requests,
+                total_tokens: requests * 10,
+                ..SeedBucket::default()
+            };
+            let dashboard = open(
+                &temp,
+                &[
+                    bucket("omp", "beta", "Alpha", 3),
+                    bucket("pi", "alpha", "Zulu ", 6),
+                    bucket("omp", "alpha", "Beta", -3),
+                ],
+            );
+            let report = dashboard.insights(&utc_filter(), as_of()).expect("report");
+            assert_eq!((report.requests, report.tokens), (6, 60));
+            assert_eq!(report.hourly[8], 6);
+            assert_eq!(report.daily[0].requests, 6);
+            assert_eq!(report.sources.len(), 1);
+            assert_eq!(report.sources[0].source, "pi");
+            assert_eq!(report.projects[0].label, "Zulu");
+            assert_eq!(
+                (report.projects[0].requests, report.projects[0].tokens),
+                (6, 60)
+            );
+            assert_eq!(
+                report
+                    .models
+                    .iter()
+                    .map(|m| (m.key.as_str(), m.requests))
+                    .collect::<Vec<_>>(),
+                [("alpha", 3), ("beta", 3)]
+            );
+            let filtered = dashboard
+                .insights(
+                    &QueryFilter {
+                        model: Some("alpha".into()),
+                        ..utc_filter()
+                    },
+                    as_of(),
+                )
+                .expect("filtered");
+            assert_eq!((filtered.requests, filtered.hourly[8]), (3, 6));
+            assert_eq!(filtered.projects[0].tokens, 30);
+        }
+
+        #[test]
+        fn invalid_counts_abort_the_entire_projection() {
+            let temp = tempfile::TempDir::new().expect("temp dir");
+            let dashboard = open(
+                &temp,
+                &[
+                    SeedBucket {
+                        event_count: i64::MAX,
+                        ..SeedBucket::default()
+                    },
+                    SeedBucket::default(),
+                ],
+            );
+            assert!(matches!(
+                dashboard.insights(&utc_filter(), as_of()),
+                Err(crate::UsageError::Query(_))
+            ));
         }
 
         #[test]
