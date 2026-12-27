@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import sys
+from urllib.parse import unquote
 from pathlib import Path
 
 INDEX = ".trellis/index.md"
@@ -36,12 +37,24 @@ def _valid_target(root: Path, target: str) -> bool:
 
 
 def _parse_entry(text: str) -> tuple[str, str]:
-    link = re.fullmatch(r"\[([^\]]+)\]\((.+)\)", text)
+    link = re.fullmatch(r"\[([^\]]+)\]\((.+?)\)(?:\s+[—-]\s+(.+))?", text)
     if link:
-        reason, target = link.groups()
+        title, target, description = link.groups()
         if target.startswith("<") and target.endswith(">"):
             target = target[1:-1]
-        return target, reason.strip()
+        raw = re.split(r"[?#]", target, maxsplit=1)[0]
+        if re.search(r"%(?![0-9a-fA-F]{2})", raw):
+            return "", ""
+        try:
+            target = unquote(raw, errors="strict")
+        except UnicodeDecodeError:
+            return "", ""
+        if re.search(r"[\x00-\x1f\x7f\\]|^[a-zA-Z][a-zA-Z0-9+.-]*:", target):
+            return "", ""
+        reason = title.strip()
+        if reason and description:
+            reason += f" — {description.strip()}"
+        return target, reason
     pair = re.fullmatch(r"`?(.+?\.mdx?)`?\s+[—-]\s+(.+)", text, re.IGNORECASE)
     return (pair[1], pair[2]) if pair else ("", "")
 
