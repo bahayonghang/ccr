@@ -699,7 +699,7 @@ fn copy_dir_recursive(src: &Path, dest: &Path) -> Result<u32, EnvError> {
     std::fs::create_dir_all(dest).map_err(EnvError::Io)?;
 
     let mut count = 0u32;
-    for entry in WalkDir::new(src).follow_links(false) {
+    for entry in WalkDir::new(src).max_open(10).follow_links(false) {
         let entry = entry.map_err(|e| EnvError::Other(format!("遍历目录失败: {e}")))?;
         if entry.file_type().is_dir() {
             continue;
