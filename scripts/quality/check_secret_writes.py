@@ -28,8 +28,8 @@ SENSITIVE_MODULES = (
     "crates/ccr-codex/src/services/codex_registry_store.rs",
     "crates/ccr-codex/src/services/codex_runtime_service.rs",
     "crates/ccr-codex/src/services/codex_quota_service.rs",
-    "ccr-ui/src-tauri/src/commands/codex.rs",
-    "ccr-ui/src-tauri/src/commands/codex_auth.rs",
+    "ccr-desktop/src/runtime/platforms/accounts.rs",
+    "ccr-desktop/src/runtime/checkin/operations/credentials.rs",
 )
 DIRECT_ASYNC_WRITE = re.compile(r"(?:tokio::fs|async_fs)::write\s*\(")
 ATOMIC_WRITE = re.compile(

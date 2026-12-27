@@ -1267,50 +1267,6 @@ doc-backend:
 
 # ===== 部署相关 =====
 
-# 完整的 CI 流程（检查 + 测试 + 安全审计 + 构建）
-ci: check test ci-security build
-    @just _ci-summary-{{os()}}
-
-_ci-summary-linux:
-    @echo ""
-    @echo "✅ CI 流程完成"
-    @echo "   - 后端: cargo check + clippy + test"
-    @echo "   - 前端: lint + type-check + test"
-    @echo "   - 安全: bun audit --audit-level=high"
-    @echo "   - 构建: src-tauri release + root dist"
-
-_ci-summary-macos:
-    @echo ""
-    @echo "✅ CI 流程完成"
-    @echo "   - 后端: cargo check + clippy + test"
-    @echo "   - 前端: lint + type-check + test"
-    @echo "   - 安全: bun audit --audit-level=high"
-    @echo "   - 构建: src-tauri release + root dist"
-
-_ci-summary-windows:
-    @Write-Output ''
-    @Write-Output '✅ CI 流程完成'
-    @Write-Output '   - 后端: cargo check + clippy + test'
-    @Write-Output '   - 前端: lint + type-check + test'
-    @Write-Output '   - 安全: bun audit --audit-level=high'
-    @Write-Output '   - 构建: src-tauri release + root dist'
-
-# CI 安全检查（高危/严重漏洞阻断 CI）
-ci-security:
-    @just _ci-security-{{os()}}
-
-_ci-security-linux:
-    @echo "🔒 检查安全漏洞..."
-    bun run audit:dependencies
-
-_ci-security-macos:
-    @echo "🔒 检查安全漏洞..."
-    bun run audit:dependencies
-
-_ci-security-windows:
-    @Write-Output '🔒 检查安全漏洞...'
-    @bun run audit:dependencies
-
 # 准备发布
 prepare-release: clean build
     @echo "✅ 发布准备完成"

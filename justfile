@@ -121,9 +121,7 @@ HELP_TEXT := '''
    ───────────────────────────────────────────────────────
    CLI       verify  build  test  release  run  ci  lint  fmt
    GPUI      dev  gpui-dev  gpui-build  gpui-ci
-             gpui-check  gpui-test  gpui-doctor  gpui-package
-   Tauri     tauri-dev  tauri-build  tauri-check  tauri-ci  tinstall
-   前端      frontend-check-quick  frontend-check  frontend-coverage
+             gpui-check  gpui-test  gpui-doctor  gpui-package  gpui-audit  docs-check
    扩展      vscode-ci  vscode-build  vscode-test
    质量      fmt-check  clippy  lint-strict  audit  version-check
    清理      clean  clean-all
@@ -319,11 +317,11 @@ bench:
 # ✨ 代码质量命令
 # ═══════════════════════════════════════════════════════════
 
-# ✨ 格式化 Rust 代码和人工维护的 JSON 配置（含 Tauri 独立 workspace）
+# ✨ 格式化 Rust 代码和人工维护的 JSON 配置（含 GPUI 独立 workspace）
 fmt: json-format
     @just info "✨ 格式化代码和 JSON 配置"
     cargo fmt
-    cargo fmt --manifest-path ccr-ui/src-tauri/Cargo.toml
+    @just gpui-fmt
     @just success "代码格式化完成"
 
 # 🧾 格式化人工维护的 JSON 配置（显式排除 lock/generated/fixture/data）
@@ -361,12 +359,11 @@ _json-format-check-macos:
     @python3 -m unittest scripts.quality.test_check_json_format
     @python3 scripts/quality/check_json_format.py
 
-# 🔍 检查代码格式 (不修改文件，含 Tauri 独立 workspace)
+# 🔍 检查代码格式 (不修改文件)
 fmt-check: json-format-check
     @just info "🔍 检查代码格式"
     @just info "📌 模式: 仅验证，不修改文件"
     cargo fmt -- --check
-    cargo fmt --manifest-path ccr-ui/src-tauri/Cargo.toml -- --check
     @just success "代码格式符合规范"
 
 # 🚨 静态检查 (Clippy) - 警告视为错误
@@ -399,7 +396,7 @@ audit:
     @just header "🔒 运行安全审计"
     @just _ensure-cargo-audit-{{os()}}
     cargo audit --file Cargo.lock
-    cargo audit --file ccr-ui/src-tauri/Cargo.lock
+    @just gpui-audit
     @just success "安全审计步骤完成"
 
 [private]
@@ -444,7 +441,7 @@ watch:
     @just info "📌 使用 cargo-watch (需要安装: cargo install cargo-watch)"
     cargo watch -x check -x test
 
-# 🎯 完整 CI 检查 (版本/格式 + 工具契约 + Rust/Tauri + 双 lock 审计 + 前端安全/覆盖率 + VSIX)
+# 🎯 完整 CI 检查 (版本/格式 + 工具契约 + Rust/GPUI + 双 lock 审计 + 文档 + VSIX)
 # 每步计时，最后输出汇总表
 ci:
     @just _ci-timed-{{os()}}
@@ -468,10 +465,8 @@ _ci-timed-windows:
         @{ Name = "release";         Label = "Release Build" },
         @{ Name = "audit";           Label = "Security Audit" },
         @{ Name = "ci-governance-check"; Label = "CI Governance" },
-        @{ Name = "tauri-ci";       Label = "Tauri CI" },
-        @{ Name = "frontend-check";  Label = "Frontend Check" },
-        @{ Name = "frontend-audit";  Label = "Frontend Audit" },
-        @{ Name = "frontend-coverage"; Label = "Frontend Coverage" },
+        @{ Name = "gpui-ci";        Label = "GPUI CI" },
+        @{ Name = "docs-check";     Label = "Docs Check" },
         @{ Name = "vscode-ci";       Label = "VSCode CI" }
     )
     $PAD = 20
@@ -527,8 +522,8 @@ _ci-timed-windows:
 _ci-timed-linux:
     #!/usr/bin/env bash
     set -uo pipefail
-    steps=("version-check" "fmt-check" "omp-check" "harness-check" "copilot-check" "skill-pack-check" "lint-strict" "check-workspace" "test" "release" "audit" "ci-governance-check" "tauri-ci" "frontend-check" "frontend-audit" "frontend-coverage" "vscode-ci")
-    labels=("Version Check" "Format Check" "OMP Check" "Harness Check" "Copilot Check" "Skill Pack Check" "Strict Clippy" "Workspace Check" "Test" "Release Build" "Security Audit" "CI Governance" "Tauri CI" "Frontend Check" "Frontend Audit" "Frontend Coverage" "VSCode CI")
+    steps=("version-check" "fmt-check" "omp-check" "harness-check" "copilot-check" "skill-pack-check" "lint-strict" "check-workspace" "test" "release" "audit" "ci-governance-check" "gpui-ci" "docs-check" "vscode-ci")
+    labels=("Version Check" "Format Check" "OMP Check" "Harness Check" "Copilot Check" "Skill Pack Check" "Strict Clippy" "Workspace Check" "Test" "Release Build" "Security Audit" "CI Governance" "GPUI CI" "Docs Check" "VSCode CI")
     PAD=20
     times=()
     statuses=()
@@ -588,8 +583,8 @@ _ci-timed-linux:
 _ci-timed-macos:
     #!/usr/bin/env bash
     set -uo pipefail
-    steps=("version-check" "fmt-check" "omp-check" "harness-check" "copilot-check" "skill-pack-check" "lint-strict" "check-workspace" "test" "release" "audit" "ci-governance-check" "tauri-ci" "frontend-check" "frontend-audit" "frontend-coverage" "vscode-ci")
-    labels=("Version Check" "Format Check" "OMP Check" "Harness Check" "Copilot Check" "Skill Pack Check" "Strict Clippy" "Workspace Check" "Test" "Release Build" "Security Audit" "CI Governance" "Tauri CI" "Frontend Check" "Frontend Audit" "Frontend Coverage" "VSCode CI")
+    steps=("version-check" "fmt-check" "omp-check" "harness-check" "copilot-check" "skill-pack-check" "lint-strict" "check-workspace" "test" "release" "audit" "ci-governance-check" "gpui-ci" "docs-check" "vscode-ci")
+    labels=("Version Check" "Format Check" "OMP Check" "Harness Check" "Copilot Check" "Skill Pack Check" "Strict Clippy" "Workspace Check" "Test" "Release Build" "Security Audit" "CI Governance" "GPUI CI" "Docs Check" "VSCode CI")
     PAD=20
     times=()
     statuses=()
@@ -645,59 +640,10 @@ _ci-timed-macos:
     printf '\033[33m  TOTAL .............. %s\033[0m\n' "$total_ts"
     printf '\n          \033[32mCI passed - all steps green!\033[0m\n'
 
-# ═══════════════════════════════════════════════════════════
-# 🌐 前端检查命令
-# ═══════════════════════════════════════════════════════════
-
-# 已由 frontend-check 安装过依赖时跳过，避免同一轮里重复 bun install。
-_frontend-install:
-    @just _frontend-install-{{os()}}
-
-[private]
-_frontend-install-windows:
-    @python scripts/ci/frontend_install.py
-
-[private]
-_frontend-install-linux:
-    @python3 scripts/ci/frontend_install.py
-
-[private]
-_frontend-install-macos:
-    @python3 scripts/ci/frontend_install.py
-
-# 🔍 前端 TypeScript 类型检查
-frontend-typecheck:
-    @just header "🔍 前端 TypeScript 类型检查"
-    @just _frontend-install
-    cd ccr-ui && bun run type-check
-    @just success "前端类型检查通过"
-
-# 🎨 前端 Lint 检查
-frontend-lint:
-    @just header "🎨 前端 Lint 检查"
-    @just _frontend-install
-    cd ccr-ui && bun run lint:ci
-    @just success "前端 Lint 检查通过"
-
-# 🧪 前端 Smoke Tests
-frontend-test:
-    @just header "🧪 前端 Smoke Tests"
-    @just _frontend-install
-    cd ccr-ui && bun run test
-    @just success "前端 Smoke Tests 通过"
-
-# 🏗️ 前端构建
-[env('CCR_SKIP_ICON_GENERATION', '1')]
-frontend-build:
-    @just header "🏗️ 前端构建"
-    cd ccr-ui && bun install --frozen-lockfile && bun run build
-    @just success "前端构建完成"
-
 # 📚 文档构建与一致性检查
 docs-check:
     @just header "📚 文档构建检查"
     cd docs && bun install --frozen-lockfile && bun run audit && bun run build
-    cd ccr-ui && bun run docs:audit
     @just doc-hygiene-check
     @just success "文档构建检查完成"
 
@@ -768,49 +714,6 @@ _skill-pack-check-linux:
 _skill-pack-check-macos:
     python3 -m unittest scripts.quality.test_check_ccr_cli_skill
     python3 scripts/quality/check_ccr_cli_skill.py
-
-# 🌐 前端完整检查 (类型检查 + Lint + 构建 + 文档构建)
-# 依赖只安装一次，子配方看到 CCR_FRONTEND_DEPS=1 后不再重复安装。
-frontend-check:
-    @just _frontend-check-{{os()}}
-
-[private]
-_frontend-check-windows:
-    @python scripts/ci/frontend_check.py
-
-[private]
-_frontend-check-linux:
-    @python3 scripts/ci/frontend_check.py
-
-[private]
-_frontend-check-macos:
-    @python3 scripts/ci/frontend_check.py
-
-# 🔄 前端循环依赖检查（08-22-arch-quality-perf：独立脚本，只在 CI / frontend-check 中跑）
-frontend-check-cycles:
-    @just header "🔄 前端循环依赖检查"
-    @just _frontend-install
-    cd ccr-ui && bun run check:cycles
-    @just success "前端循环依赖检查通过"
-
-# 🧱 前端架构边界规则自检（08-22-arch-quality-perf：夹具定向 lint，AC2）
-frontend-check-arch-boundaries:
-    @just header "🧱 前端架构边界规则自检"
-    @just _frontend-install
-    cd ccr-ui && bun run check:arch-boundaries
-    @just success "前端架构边界规则自检通过"
-
-# 🌐 前端快速检查 (类型检查 + Lint，不含构建和文档)
-frontend-check-quick: frontend-typecheck frontend-lint frontend-test
-    @just success "前端快速检查通过"
-
-# 📊 Vitest 行覆盖率门禁（lines ≥70%，阈值在 ccr-ui/vitest.smoke.config.ts 的 coverage.thresholds，不再由 justfile 传参）
-frontend-coverage:
-    cd ccr-ui && bun run vitest -- run --config vitest.smoke.config.ts --coverage
-
-# 🔐 前端依赖安全审计（与 hosted workflow 共用入口）
-frontend-audit:
-    cd ccr-ui && bun run audit:dependencies
 
 # ═══════════════════════════════════════════════════════════
 # 📦 安装与管理命令
@@ -1282,7 +1185,7 @@ deep-clean: clean-all
 # 🔧 版本号同步命令
 # ═══════════════════════════════════════════════════════════
 
-# 同步版本号到前端与 Tauri（以根 Cargo.toml 为主）
+# 同步版本号到 GPUI 与 VS Code 扩展（以根 Cargo.toml 为主）
 version-sync:
     @just _version-sync-{{os()}}
 
@@ -1348,7 +1251,7 @@ _workflow-governance-check-macos:
     @python3 -m unittest scripts.ci.test_check_workflow_governance scripts.ci.test_install_prebuilt_tool scripts.ci.test_architecture_contract_gates
     @python3 scripts/ci/check_workflow_governance.py
 
-# 🔐 Root/Tauri dependency drift、例外 metadata 和 MSRV 治理
+# 🔐 Root/GPUI dependency drift、例外 metadata 和 MSRV 治理
 dependency-governance-check:
     @just _dependency-governance-check-{{os()}}
 
@@ -1367,8 +1270,8 @@ _dependency-governance-check-macos:
     @python3 -m unittest scripts.drift.test_check_dependency_drift
     @python3 scripts/drift/check_dependency_drift.py --verbose
 
-# 🔐 CI 配置、依赖例外与命令清单完整治理
-ci-governance-check: workflow-governance-check dependency-governance-check tauri-command-inventory-check
+# 🔐 CI 配置与依赖例外完整治理
+ci-governance-check: workflow-governance-check dependency-governance-check
 
 # 📊 Rust workspace 覆盖率：总体 70%，安全 gateway 85%
 coverage-rust:
@@ -1386,23 +1289,6 @@ _coverage-rust-check-linux:
 [private]
 _coverage-rust-check-macos:
     @python3 scripts/quality/check_coverage_thresholds.py target/coverage-workspace.json --overall 70 --gateway 85 --gateway-pattern crates/ccr-core/src/core/process_gateway.rs
-
-# 📊 Tauri backend 覆盖率：生成完整报告，安全 gateway ≥85%
-coverage-tauri:
-    cargo --config .cargo/tauri-ci.toml llvm-cov --manifest-path ccr-ui/src-tauri/Cargo.toml --json --output-path ccr-ui/src-tauri/target/coverage-tauri.json -- --skip export_bindings
-    @just _coverage-tauri-check-{{os()}}
-
-[private]
-_coverage-tauri-check-windows:
-    @python scripts/quality/check_coverage_thresholds.py ccr-ui/src-tauri/target/coverage-tauri.json --gateway 85 --gateway-pattern ccr-ui/src-tauri/src/process/gateway.rs
-
-[private]
-_coverage-tauri-check-linux:
-    @python3 scripts/quality/check_coverage_thresholds.py ccr-ui/src-tauri/target/coverage-tauri.json --gateway 85 --gateway-pattern ccr-ui/src-tauri/src/process/gateway.rs
-
-[private]
-_coverage-tauri-check-macos:
-    @python3 scripts/quality/check_coverage_thresholds.py ccr-ui/src-tauri/target/coverage-tauri.json --gateway 85 --gateway-pattern ccr-ui/src-tauri/src/process/gateway.rs
 
 # 🧪 运行脚本测试 (Bats + Pester)
 test-scripts:
@@ -1488,12 +1374,6 @@ ui-check-prereqs:
 
 ui-check-security:
     @just _ui-run check-security
-
-ui-ci:
-    @just _ui-run ci
-
-ui-ci-security:
-    @just _ui-run ci-security
 
 ui-clean:
     @just _ui-run clean
@@ -1695,10 +1575,6 @@ tauri-test:
 tauri-bindings:
     @just _ui-run bindings
 
-# 🧪 TypeScript 绑定漂移守卫（比较规范化生成结果并恢复原字节；结构漂移仍阻断）
-tauri-bindings-check:
-    @just _ui-run bindings-check
-
 # 🧾 从 handler registry 重新生成/校验 Tauri command inventory
 tauri-command-inventory:
     @just _tauri-command-inventory-{{os()}}
@@ -1714,19 +1590,6 @@ _tauri-command-inventory-linux:
 [private]
 _tauri-command-inventory-macos:
     @CCR_UPDATE_COMMAND_INVENTORY=1 cargo --config .cargo/tauri-ci.toml test --manifest-path ccr-ui/src-tauri/Cargo.toml commands::handler_registry::tests::command_inventory_document_matches_registry -- --exact
-
-tauri-command-inventory-check:
-    @cargo --config .cargo/tauri-ci.toml test --manifest-path ccr-ui/src-tauri/Cargo.toml commands::handler_registry::tests::command_inventory_document_matches_registry -- --exact
-
-# Hosted Tauri required lane and local execution share this fail-closed recipe.
-tauri-ci: dependency-governance-check
-    cargo fmt --manifest-path ccr-ui/src-tauri/Cargo.toml -- --check
-    cargo --config .cargo/tauri-ci.toml check --manifest-path ccr-ui/src-tauri/Cargo.toml --bin ccr-desktop
-    cargo --config .cargo/tauri-ci.toml clippy --manifest-path ccr-ui/src-tauri/Cargo.toml --bin ccr-desktop -- -D warnings -D clippy::unwrap_used
-    cargo --config .cargo/tauri-ci.toml test --manifest-path ccr-ui/src-tauri/Cargo.toml --all-features -- --skip export_bindings
-    just tauri-bindings-check
-    just tauri-command-inventory-check
-    @just success "Tauri Rust CI passed"
 
 tauri-process-smoke:
     cargo --config .cargo/tauri-ci.toml test --manifest-path ccr-ui/src-tauri/Cargo.toml process::gateway

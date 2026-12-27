@@ -34,7 +34,6 @@ ACTIVE_LINK_GLOBS: tuple[str, ...] = (
     "*/AGENTS.md",
     ".github/**/*.md",
     "ccr-desktop/*.md",
-    "ccr-ui/README*.md",
     "ccr-vscode/README.md",
     "examples/README.md",
     "scripts/README.md",
@@ -50,20 +49,14 @@ BANNED_RESIDUE_GLOBS: tuple[tuple[str, str], ...] = (
     ("TODO.md", "retired root TODO stub"),
     ("HANDOFF-*.md", "one-off root session handoff"),
     ("docs/reports/*.md", "unlinked one-off audit report under docs/reports/"),
-    ("ccr-ui/.impeccable/critique/*.md", "one-off critique snapshot"),
-    ("ccr-ui/design-system/ccr-skill-hub/**", "retired ccr-skill-hub design system contradicting DESIGN.md"),
-    ("ccr-ui/PRODUCT.md", "retired PRODUCT.md contradicting DESIGN.md"),
     (".trellis/research/*next-session-prompt*.md", "one-off next-session prompt"),
     ("code_map.md", "retired root directory-layout restatement"),
     ("*/code_map.md", "retired subsystem directory-layout restatement"),
-    ("ccr-ui/.tmp-*.mjs", "temporary local UI probe script"),
-    ("ccr-ui/**/*.vue", "retired Vue SFC; ccr-ui uses React 19 (.tsx) — do not add .vue files"),
 )
 
 # Byte ceilings ratcheted down after approved instruction pruning (CRLF-safe).
 GUIDANCE_BYTE_CEILINGS: dict[str, int] = {
     "AGENTS.md": 6_360,
-    "ccr-ui/AGENTS.md": 680,
     "crates/AGENTS.md": 470,
     "ccr-vscode/AGENTS.md": 555,
     ".github/copilot-instructions.md": 960,

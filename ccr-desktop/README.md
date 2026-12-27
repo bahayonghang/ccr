@@ -53,6 +53,7 @@ just gpui-audit
 保留链接指向的产物。重新运行 `just gpui-dev` 会在工作区创建实际的 `target/` 目录。
 运行桌面 Cargo 命令时，从 `ccr-desktop/` 进入以加载其 `.cargo/config.toml`，避免对桌面工作区运行 `mbx adopt`。
 
+根目录的 `just ci` 通过 `gpui-ci` 验证桌面端，`just audit` 分别审计根 `Cargo.lock` 和 `ccr-desktop/Cargo.lock`（`gpui-audit`）。
 `gpui-ci` 顺序执行 fmt-check、check、lint、默认并行 test、release build；
 不会隐式执行 fmt 或 version-sync 修复。`gpui-fmt` 是单独的显式修复命令。
 
@@ -62,6 +63,9 @@ just gpui-audit
 release 编译子进程；包内并排提供两个可执行文件、LICENSE 和双文件哈希清单。
 这保留命令工作台的 release sidecar 身份校验，不依赖用户 PATH 中另一份 CCR。
 该命令不生成安装器、不签名、不发布，也不代表其他操作系统的构建或原生验收已通过。
+
+GitHub Release 在版本标签与仓库版本一致时，为 Linux x86_64、Windows AMD64 和 macOS ARM64 分别发布 `ccr-gpui-<版本>-<系统>-<架构>.zip` 及 `.sha256`。校验后完整解压，保留同目录的 `ccr`，再运行 `ccr-gpui`（Windows 下两者均带 `.exe`）。校验和只验证文件完整性，不证明发布者身份。
+
 `gpui-test-ui` 使用 GPUI Kit 的真实控件和 headless window，不能替代操作系统
 IME、屏幕阅读器、DPI 或原生截图验收。所有新入口在 Windows / Unix 都保留失败退出码。
 

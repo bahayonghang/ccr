@@ -9,7 +9,7 @@ Workspace layout used by these scripts:
 - Installable CLI crate: `crates/ccr`
 - Database crate: `crates/ccr-db`
 - Shared types crate: `crates/ccr-types`
-- UI project: `ccr-ui`
+- Desktop project: `ccr-desktop` (GPUI)
 - VS Code extension: `ccr-vscode`
 - Docs, scripts, and examples: root `docs/`, `scripts/`, `examples/`
 - Collected artifacts: root `outputs/` when present
@@ -19,18 +19,14 @@ Workspace layout used by these scripts:
 
 ## version/
 
-Keeps workspace crate and UI version labels aligned with the root
+Keeps workspace crates, the GPUI desktop and the VS Code extension aligned with the root
 `Cargo.toml`.
 
 `SYNC_TARGETS` currently covers:
 
 - `crates/ccr-types/Cargo.toml`
 - `crates/ccr-db/Cargo.toml`
-- `ccr-ui/package.json`
 - `ccr-desktop/Cargo.toml` (independent `ccr-gpui` package)
-- `ccr-ui/src-tauri/Cargo.toml`
-- `ccr-ui/src-tauri/tauri.conf.json`
-- `ccr-ui/src/config/appMeta.ts`
 - `ccr-vscode/package.json`
 
 ```bash
@@ -51,12 +47,10 @@ Run them with `just test-scripts` when Bats or Pester is installed.
 Single Python implementations for dependency drift and documentation drift.
 
 - `check_dependency_drift.py` compares root `[workspace.dependencies]` with
-  `ccr-ui/src-tauri/Cargo.toml`, validates
+  `ccr-desktop/Cargo.toml`, validates
   `scripts/drift/dependency-drift-allowlist.json`, checks MSRV, and rejects
   internal crate dependencies on the umbrella `ccr` facade.
-- `check_doc_drift.py` checks `ccr-ui/README.md`, the `ccr-ui/bun.lock` and
-  `docs/bun.lock`-only policies, docs lock documentation, and Tauri MSRV /
-  edition facts.
+- `check_doc_drift.py` checks the docs Bun pin, lockfile policy and desktop documentation.
 
 ```powershell
 python scripts/drift/check_dependency_drift.py --verbose
@@ -72,11 +66,11 @@ just dependency-governance-check
 Hosted workflow governance and product-surface relevance.
 
 - `ci_surface_policy.py` decides whether a pull request is relevant for
-  `root`, `frontend`, `tauri`, or `vscode`. Changing
-  `scripts/ci/ci_surface_policy.py` makes all four surfaces relevant.
-  `frontend` and `vscode` match that exact path; they do not use `scripts/**`.
-  They also match the prebuilt installer and, for `frontend`, the one-shot
-  `frontend-check` installer.
+  `root`, `gpui`, or `vscode`. Changing
+  `scripts/ci/ci_surface_policy.py` makes all three surfaces relevant.
+- Required checks: `Root Workspace Required`, `GPUI Required` and `VS Code Required`.
+  The root workflow runs `just docs-check`. Tagged releases use `just gpui-package`
+  for the desktop and its matching CLI, separate from the standalone CLI and VSIX.
 - `install_prebuilt_tool.py` downloads pinned `just`, `cargo-audit`, and
   `cargo-llvm-cov` release binaries. Hosted jobs must not compile those tools.
 - `check_workflow_governance.py` checks action pins, pull requests plus

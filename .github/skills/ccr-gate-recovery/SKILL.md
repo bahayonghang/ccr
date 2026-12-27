@@ -1,6 +1,6 @@
 ---
 name: ccr-gate-recovery
-description: CCR-specific local gate recovery workflow. Use when asked to fix failing CCR checks, just ci, Rust workspace gates, ccr-ui checks, VS Code extension tests, docs build/audit failures, or noisy aggregate CI output. Applies to Claude Code, Codex, Grok, Kimi, and OMP. Keep existing parallel tests; do not invent a new recovery engine.
+description: CCR-specific local gate recovery workflow. Use when asked to fix failing CCR checks, just ci, Rust workspace gates, GPUI desktop checks, VS Code extension tests, docs build/audit failures, or noisy aggregate CI output. Applies to Claude Code, Codex, Grok, Kimi, and OMP. Keep existing parallel tests; do not invent a new recovery engine.
 ---
 
 # CCR Gate Recovery
@@ -17,7 +17,7 @@ Before implementation approval, inspect and run only authorized checks. After ap
 2. Reproduce the narrowest failing gate when the user gave one. For aggregate output, identify the first real failure and ignore downstream noise until it is fixed.
 3. Inspect only the owning surface:
    - Rust workspace: `crates/**`, `Cargo.toml`, root `justfile`.
-   - UI/Tauri: `ccr-ui/src/**`, `ccr-ui/src-tauri/**`, `ccr-ui/tests/**`.
+   - GPUI: `ccr-desktop/justfile`, `ccr-desktop/src/**`, `ccr-desktop/tests/**`.
    - VS Code extension: `ccr-vscode/src/**`, `ccr-vscode/package.json`.
    - Docs: `docs/**`, especially `.vitepress/config.mjs` and `scripts/audit-docs.mjs`.
 4. Make the smallest behavior-preserving or bug-fixing edit. Do not add dependencies unless explicitly requested.
@@ -36,16 +36,9 @@ cargo test --workspace --all-features -- --skip export_bindings
 
 Use package-scoped `cargo test -p <crate-name> -- --skip export_bindings` when the failing crate is clear. Independent UI, docs, and extension gates may run in parallel with Rust.
 
-### ccr-ui
+### GPUI desktop
 
-```powershell
-cd ccr-ui
-bun run type-check
-bun run lint
-bun run test
-```
-
-Use root `just ui-check` for the broader UI gate and `just frontend-check` when docs also need to be included.
+Use `just gpui-ci` for the complete desktop gate and `just gpui-audit` for its independent lockfile. For a single failure, use the corresponding `gpui-*` recipe from the repository root. Documentation has its own `just docs-check` gate.
 
 ### VS Code extension
 

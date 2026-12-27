@@ -71,10 +71,16 @@ jobs:
           cache-bin: false
           cache-on-failure: true
           env-vars: RUSTFLAGS
-      - name: Setup Bun 1.4.0 for harness tests
+      - name: Setup Bun 1.4.0 for harness tests and docs
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: 1.4.0
+      - name: Cache documentation dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-docs-${{ runner.os }}-${{ hashFiles('docs/bun.lock') }}
+          restore-keys: bun-docs-${{ runner.os }}-
       - name: Setup Node 24.20.0 for Copilot tests
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -100,6 +106,8 @@ jobs:
         run: just copilot-check
       - name: Governed ccr-cli skill package checks
         run: just skill-pack-check
+      - name: Documentation checks
+        run: just docs-check
       - name: Strict clippy
         run: just lint-strict
       - name: Parallel workspace tests
@@ -234,10 +242,8 @@ jobs:
       - name: Install cargo-audit
         shell: bash
         run: bash scripts/ci/install_prebuilt_tool.sh cargo-audit
-      - name: Audit both independent lockfiles
-        run: |
-          cargo audit --file Cargo.lock
-          cargo audit --file ccr-ui/src-tauri/Cargo.lock
+      - name: Audit the root lockfile
+        run: cargo audit --file Cargo.lock
 
   root-required:
     name: Root Workspace Required

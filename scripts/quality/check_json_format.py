@@ -25,13 +25,6 @@ except ModuleNotFoundError:
 # whitespace-sensitive fixtures are excluded.
 JSON_CONFIG_PATHS = (
     ".mcp.json",
-    "ccr-ui/.stylelintrc.json",
-    "ccr-ui/package.json",
-    "ccr-ui/scripts/dev-warm-targets.json",
-    "ccr-ui/src-tauri/capabilities/codex-tray-panel.json",
-    "ccr-ui/src-tauri/capabilities/default.json",
-    "ccr-ui/src-tauri/capabilities/main.json",
-    "ccr-ui/src-tauri/tauri.conf.json",
     "ccr-vscode/package.json",
     "docs/package.json",
     "scripts/drift/dependency-drift-allowlist.json",

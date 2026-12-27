@@ -12,7 +12,7 @@ description: "Guide for adding a new Tauri IPC command to ccr-ui: Rust #[ccr_tau
 1. `ccr-ui/src-tauri/src/commands/<module>.rs` — 复用已有平台子模块（如 `claude_mcp.rs`、`codex_auth.rs`），不往主文件堆砌
 2. `ccr-ui/src-tauri/src/commands/handler_registry.rs` — 在 `define_command_registry!` 对应 domain 注册（Windows/WSL 专用命令仅放 `WINDOWS_COMMAND_MODULES`，不进 base 表）
 3. `ccr-ui/src/api/domains/<domain>.ts` — 新增 `invoke()` 包装
-4. `ccr-ui/src/types/generated/` — 用 `ts-rs` 导出 DTO 并跑 `just tauri-bindings-check`
+4. `ccr-ui/src/types/generated/` — 用 `just tauri-bindings` 导出 DTO，核对生成差异
 5. `docs/{en/,}reference/tauri-command-inventory.md` — 通过 `just tauri-command-inventory` 同步
 
 ## 关键约束
@@ -35,4 +35,4 @@ pub async fn <platform>_<verb>_<noun>(name: String) -> Result<MyDto, String> {
 }
 ```
 
-校验：`just tauri-ci`（完整 Tauri 门禁）与 `cd ccr-ui && bun run type-check && bun run lint`；仅在需要原生窗口 API 时启动 `just tauri-dev`。
+Tauri 已退出 CI。仅在明确维护旧客户端时手动运行 `just tauri-check` 和 `cd ccr-ui && bun run type-check && bun run lint`。

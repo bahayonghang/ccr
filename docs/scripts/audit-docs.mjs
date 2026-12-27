@@ -15,7 +15,6 @@ const readIfExists = (...segments) => {
 const configText = readIfExists('docs', '.vitepress', 'config.mjs')
 const cliDefinitions = read('crates', 'ccr-cli', 'src', 'cli', 'definitions.rs')
 const workspaceManifest = read('Cargo.toml')
-const uiRouter = read('ccr-ui', 'src', 'shell', 'routeCatalog.ts')
 
 const failures = new Set()
 const internalOnlyFiles = new Set([
@@ -373,20 +372,11 @@ function checkWorkspaceCoverage() {
   )
 }
 
-function checkUiModuleCoverage() {
-  const routes = ['/claude-code', '/codex', '/antigravity', '/opencode', '/mcp-manager', '/usage', '/monitoring', '/wsl', '/ssh']
-  const zhModules = read('docs', 'guide', 'ui-modules.md')
-  const enModules = read('docs', 'en', 'guide', 'ui-modules.md')
-
-  for (const route of routes) {
-    assert(uiRouter.includes(`path: '${route.slice(1)}'`) || uiRouter.includes(`path: '${route}'`), `Router source missing expected route: ${route}`)
-    assert(zhModules.includes(`\`${route}\``), `Chinese UI module map missing route: ${route}`)
-    assert(enModules.includes(`\`${route}\``), `English UI module map missing route: ${route}`)
-  }
-
-  for (const staleRoute of ['`/droid`', '`/qwen`', '`/provider-health`']) {
-    assert(!zhModules.includes(staleRoute), `Chinese UI module map contains stale route: ${staleRoute}`)
-    assert(!enModules.includes(staleRoute), `English UI module map contains stale route: ${staleRoute}`)
+function checkDesktopCommands() {
+  const guide = read('ccr-desktop', 'README.md')
+  const recipes = read('justfile')
+  for (const [, command] of guide.matchAll(/^just (gpui-[\w-]+)/gm)) {
+    assert(new RegExp(`^${command}(?: |:)`, 'm').test(recipes), `Unknown GPUI command in desktop guide: ${command}`)
   }
 }
 
@@ -486,7 +476,7 @@ if (isMain) {
   checkRemovedAndRequiredPages()
   checkCommandCoverage()
   checkWorkspaceCoverage()
-  checkUiModuleCoverage()
+  checkDesktopCommands()
   checkFactSync()
 
   if (failures.size > 0) {

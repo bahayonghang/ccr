@@ -13,28 +13,11 @@ updates:
       interval: monthly
     labels: [dependencies, rust]
   - package-ecosystem: cargo
-    directory: /ccr-ui/src-tauri
+    directory: /ccr-desktop
     target-branch: dev
     schedule:
       interval: monthly
-    labels: [dependencies, tauri]
-  - package-ecosystem: bun
-    directory: /ccr-ui
-    target-branch: dev
-    schedule:
-      interval: monthly
-    labels: [dependencies, frontend]
-    groups:
-      vitest:
-        patterns:
-          - "vitest"
-          - "@vitest/*"
-      typescript-eslint:
-        patterns:
-          - "typescript-eslint"
-          - "@typescript-eslint/*"
-    # TypeScript 7 无稳定 JS API：typescript 别名到 @typescript/typescript6 供 typescript-eslint 使用，
-    # @typescript/native 指向 TS 7 原生编译器；待 typescript-eslint 支持 TS >=7.1 后移除别名（见 typescript-eslint#10940）。
+    labels: [dependencies, gpui]
   - package-ecosystem: npm
     directory: /ccr-vscode
     target-branch: dev

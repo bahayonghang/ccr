@@ -15,6 +15,7 @@ from unittest.mock import patch
 from scripts.common import REPO_ROOT
 from scripts.ci.ci_surface_policy import SURFACE_PATHS, is_relevant, path_matches
 from scripts.ci.check_workflow_governance import (
+    DESKTOP_TOOLCHAIN,
     DEVELOPMENT_RUST_TOOLCHAIN,
     EXPECTED_CI_STEPS,
     EXPECTED_BUN_WORKFLOWS,
@@ -27,6 +28,7 @@ from scripts.ci.check_workflow_governance import (
     check_relevance_failures,
     dependabot_failures,
     dependabot_update_fields,
+    desktop_gate_failures,
     duplicate_mapping_keys,
     hosted_gate_failures,
     local_aggregate_failures,
@@ -115,9 +117,7 @@ updates:
   - package-ecosystem: cargo
     directory: /
   - package-ecosystem: cargo
-    directory: /ccr-ui/src-tauri
-  - package-ecosystem: bun
-    directory: /ccr-ui
+    directory: /ccr-desktop
   - package-ecosystem: bun
     directory: /docs
   - package-ecosystem: npm
@@ -132,7 +132,6 @@ updates:
         self.config.parent.mkdir()
         self.config.write_text(self.CONFIG, encoding="utf-8")
         for directory, lockfile, manifest in (
-            ("ccr-ui", "bun.lock", {"packageManager": "bun@1.4.0"}),
             ("docs", "bun.lock", {"packageManager": "bun@1.4.0"}),
             ("ccr-vscode", "package-lock.json", {}),
         ):
@@ -141,9 +140,9 @@ updates:
             (package / lockfile).write_text("{}\n", encoding="utf-8")
             (package / "package.json").write_text(json.dumps(manifest), encoding="utf-8")
         (self.root / "Cargo.lock").write_text("# fixture\n", encoding="utf-8")
-        tauri = self.root / "ccr-ui" / "src-tauri"
-        tauri.mkdir()
-        (tauri / "Cargo.lock").write_text("# fixture\n", encoding="utf-8")
+        desktop = self.root / "ccr-desktop"
+        desktop.mkdir()
+        (desktop / "Cargo.lock").write_text("# fixture\n", encoding="utf-8")
 
     def test_valid_mapping_allows_actions_and_cargo_at_root(self) -> None:
         self.assertEqual(dependabot_failures(self.root), [])
@@ -165,7 +164,6 @@ updates:
 
     def test_wrong_or_missing_javascript_mapping_fails(self) -> None:
         for directory, ecosystem, wrong in (
-            ("/ccr-ui", "bun", "npm"),
             ("/docs", "bun", "npm"),
             ("/ccr-vscode", "npm", "bun"),
         ):
@@ -205,7 +203,7 @@ updates:
         for ecosystem, directory in (
             ("github-actions", "/"),
             ("cargo", "/"),
-            ("cargo", "/ccr-ui/src-tauri"),
+            ("cargo", "/ccr-desktop"),
         ):
             with self.subTest(ecosystem=ecosystem, directory=directory):
                 entry = f"  - package-ecosystem: {ecosystem}\n    directory: {directory}\n"
@@ -223,7 +221,7 @@ updates:
         self.assertTrue(any("duplicate YAML mapping key 'directory'" in failure for failure in dependabot_failures(self.root)))
 
     def test_missing_authoritative_locks_fail(self) -> None:
-        for relative in ("ccr-ui/bun.lock", "docs/bun.lock", "ccr-vscode/package-lock.json", "Cargo.lock", "ccr-ui/src-tauri/Cargo.lock"):
+        for relative in ("docs/bun.lock", "ccr-vscode/package-lock.json", "Cargo.lock", "ccr-desktop/Cargo.lock"):
             with self.subTest(lockfile=relative):
                 lockfile = self.root / relative
                 original = lockfile.read_bytes()
@@ -232,7 +230,7 @@ updates:
                 lockfile.write_bytes(original)
 
     def test_competing_javascript_locks_fail(self) -> None:
-        for relative in ("ccr-ui/package-lock.json", "docs/package-lock.json", "ccr-vscode/bun.lock"):
+        for relative in ("docs/package-lock.json", "ccr-vscode/bun.lock"):
             with self.subTest(lockfile=relative):
                 lockfile = self.root / relative
                 lockfile.write_text("{}", encoding="utf-8")
@@ -240,7 +238,7 @@ updates:
                 lockfile.unlink()
 
     def test_package_manager_mismatch_and_pin_drift_fail(self) -> None:
-        for directory, manager in (("ccr-ui", "npm@11.0.0"), ("docs", "npm@11.0.0"), ("docs", "bun@1.3.0"), ("ccr-vscode", "bun@1.4.0")):
+        for directory, manager in (("docs", "npm@11.0.0"), ("docs", "bun@^1.4.0"), ("ccr-vscode", "bun@1.4.0")):
             with self.subTest(directory=directory, manager=manager):
                 manifest = self.root / directory / "package.json"
                 original = manifest.read_bytes()
@@ -249,7 +247,7 @@ updates:
                 manifest.write_bytes(original)
 
     def test_invalid_manifests_fail_without_crashing(self) -> None:
-        for directory in ("ccr-ui", "docs", "ccr-vscode"):
+        for directory in ("docs", "ccr-vscode"):
             for invalid in ("[", "[]"):
                 with self.subTest(directory=directory, invalid=invalid):
                     manifest = self.root / directory / "package.json"
@@ -289,7 +287,7 @@ class ReadonlyAggregateTests(unittest.TestCase):
         cls.scripts = json.loads((REPO_ROOT / "ccr-vscode/package.json").read_text(encoding="utf-8"))["scripts"]
         cls.workflows = {
             name: (REPO_ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
-            for name in ("ci.yml", "frontend-ci.yml", "vscode-ci.yml")
+            for name in ("ci.yml", "gpui-ci.yml", "vscode-ci.yml", "release.yml")
         }
 
     def run_body(self, platform: str, recipe: str, stub: str) -> subprocess.CompletedProcess[str]:
@@ -314,7 +312,7 @@ class ReadonlyAggregateTests(unittest.TestCase):
 
     def check_platform_execution(self, platform: str) -> None:
         # Execute each real timing body. Only its leaf command is a stub.
-        for failed in (None, EXPECTED_CI_STEPS[0], "harness-check", "audit", "tauri-ci", "frontend-audit", EXPECTED_CI_STEPS[-1]):
+        for failed in (None, EXPECTED_CI_STEPS[0], "harness-check", "audit", "gpui-ci", "docs-check", EXPECTED_CI_STEPS[-1]):
             with self.subTest(platform=platform, failure=failed):
                 if platform == "windows":
                     stub = f"""
@@ -398,10 +396,10 @@ just() {{
             "python scripts/quality/check_ccr_cli_skill.py",
             "python3 scripts/quality/check_ccr_cli_skill.py",
             "cargo audit --file Cargo.lock",
-            "cargo audit --file ccr-ui/src-tauri/Cargo.lock",
+            "just gpui-audit",
             "just _ensure-cargo-audit-{{os()}}",
-            "bun run audit:dependencies",
-            "[env('CCR_SKIP_ICON_GENERATION', '1')]",
+            "bun install --frozen-lockfile && bun run audit && bun run build",
+            "just doc-hygiene-check",
             "just _vscode-run ci",
         )
         for command in commands:
@@ -426,8 +424,26 @@ just() {{
     def test_hosted_checks_and_runtime_prerequisites_cannot_be_omitted(self) -> None:
         self.assertEqual(hosted_gate_failures(self.workflows, "1.4.0"), [])
         required = {
-            "ci.yml": ("bun-version: 1.4.0", "node-version: 24.20.0", "run: just omp-check", "run: just harness-check", "run: just copilot-check", "run: just skill-pack-check", "cargo audit --file Cargo.lock", "cargo audit --file ccr-ui/src-tauri/Cargo.lock"),
-            "frontend-ci.yml": ("run: just frontend-check", "run: just frontend-coverage", "run: just frontend-audit", "CCR_SKIP_ICON_GENERATION: '1'"),
+            "ci.yml": (
+                "bun-version: 1.4.0", "node-version: 24.20.0", "run: just omp-check",
+                "run: just harness-check", "run: just copilot-check", "run: just skill-pack-check",
+                "run: just docs-check", "cargo audit --file Cargo.lock",
+            ),
+            "gpui-ci.yml": (
+                f"toolchain: {DESKTOP_TOOLCHAIN}", "components: clippy,rustfmt",
+                "windows-2025", "macos-15", "ubuntu-24.04", "libxkbcommon-x11-dev",
+                "run: just gpui-ci", "run: just gpui-audit", "install_prebuilt_tool.sh just",
+                "if: needs.changes.outputs.relevant == 'true'",
+                "needs: [changes, gpui-validation, gpui-audit]",
+                "needs.gpui-validation.result", "needs.gpui-audit.result",
+            ),
+            "release.yml": (
+                "bash scripts/version/version-sync.sh --check", '"$GITHUB_REF_NAME" != "v$version"',
+                f"toolchain: {DESKTOP_TOOLCHAIN}", "workspaces: ccr-desktop", "run: just gpui-package",
+                "windows-amd64", "darwin-arm64", "linux-x86_64", "fail_on_unmatched_files: true",
+                "ccr-desktop/target/package/${{ env.ARCHIVE }}.sha256", "needs: [version, build-and-release]",
+                'sha256sum "$ARCHIVE"', 'shasum -a 256 "$ARCHIVE"',
+            ),
             "vscode-ci.yml": ("run: just vscode-ci",),
         }
         for name, commands in required.items():
@@ -443,35 +459,56 @@ just() {{
             with self.subTest(surface=surface):
                 self.assertTrue(check_relevance_failures({**SURFACE_PATHS, surface: ()}))
 
-    def test_frontend_build_sets_icon_skip_for_both_bun_commands(self) -> None:
-        just = shutil.which("just")
-        self.assertIsNotNone(just, "just is required to verify recipe environment propagation")
-        with tempfile.TemporaryDirectory(prefix="ccr-icon-env-") as temporary:
-            root = Path(temporary)
-            (root / "ccr-ui").mkdir()
-            (root / "fixture.py").write_text(
-                "import os, sys\nassert os.environ.get('CCR_SKIP_ICON_GENERATION') == '1'\nprint('__BUN__' + ' '.join(sys.argv[1:]))\n",
-                encoding="utf-8",
-            )
-            if os.name == "nt":
-                (root / "bun.cmd").write_text(f'@"{sys.executable}" "%~dp0fixture.py" %*\n', encoding="utf-8")
-            else:
-                shim = root / "bun"
-                shim.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{root / "fixture.py"}" "$@"\n', encoding="utf-8")
-                shim.chmod(0o755)
-            settings = re.findall(r"^set (?:windows-shell|shell) := .*", self.source, re.MULTILINE)
-            block = recipe_block(self.source, "frontend-build")
-            attributes = re.search(r"^(\[env[^\n]+\]\n)frontend-build:", self.source, re.MULTILINE)
-            self.assertIsNotNone(attributes)
-            (root / "justfile").write_text(
-                "\n".join(settings) + "\n" + attributes.group(1) + block + "\nheader message:\n    @echo header\nsuccess message:\n    @echo success\n",
-                encoding="utf-8",
-            )
-            env = {**os.environ, "PATH": str(root) + os.pathsep + os.environ["PATH"], "CCR_SKIP_ICON_GENERATION": "0"}
-            result = subprocess.run([just, "frontend-build"], cwd=root, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn("__BUN__install --frozen-lockfile", result.stdout)
-            self.assertIn("__BUN__run build", result.stdout)
+    def test_desktop_gate_rejects_weaker_or_reordered_checks(self) -> None:
+        desktop = (REPO_ROOT / "ccr-desktop/justfile").read_text(encoding="utf-8")
+        self.assertEqual(desktop_gate_failures(desktop), [])
+        for command, replacement in (
+            ("just desktop-fmt-check", "just desktop-fmt"),
+            ("just desktop-test", "just desktop-test-ui"),
+            ("check --locked --all-targets", "check --locked"),
+            ("-- -D warnings", ""),
+            ("test --locked -- --skip export_bindings", "test --locked"),
+            ("build --locked --release", "build --locked"),
+            ("audit --file Cargo.lock", "audit --file ../Cargo.lock"),
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(desktop_gate_failures(desktop.replace(command, replacement)))
+        swapped = desktop.replace("just desktop-lint", "SWAP").replace(
+            "just desktop-test", "just desktop-lint"
+        ).replace("SWAP", "just desktop-test")
+        self.assertTrue(desktop_gate_failures(swapped))
+
+    def test_gpui_cache_and_audit_cannot_drift_to_the_root(self) -> None:
+        for command in ("workspaces: ccr-desktop", "install_prebuilt_tool.sh cargo-audit"):
+            with self.subTest(command=command):
+                broken = self.workflows["gpui-ci.yml"].replace(command, "OMITTED")
+                self.assertTrue(speed_failures({**self.workflows, "gpui-ci.yml": broken}))
+
+    def test_gpui_required_fails_closed_except_for_explicitly_unrelated_changes(self) -> None:
+        bash = _bash_executable()
+        if bash is None:
+            self.skipTest("Bash is required to exercise the hosted required gate")
+        gate = workflow_job_block(self.workflows["gpui-ci.yml"], "gpui-required")
+        body = textwrap.dedent(gate.split("run: |\n", 1)[1])
+        for detection, relevant, validation, audit, success in (
+            ("success", "false", "skipped", "skipped", True),
+            ("success", "true", "success", "success", True),
+            ("failure", "false", "skipped", "skipped", False),
+            ("cancelled", "true", "success", "success", False),
+            ("success", "", "skipped", "skipped", False),
+            ("success", "true", "failure", "success", False),
+            ("success", "true", "success", "failure", False),
+            ("success", "true", "skipped", "success", False),
+            ("success", "true", "success", "cancelled", False),
+            ("success", "false", "failure", "skipped", False),
+        ):
+            env = dict(DETECTION=detection, RELEVANT=relevant, VALIDATION=validation, AUDIT=audit)
+            with self.subTest(**env):
+                result = subprocess.run(
+                    [bash, "--noprofile", "--norc", "-c", body],
+                    env={**os.environ, **env}, capture_output=True, timeout=10,
+                )
+                self.assertEqual(result.returncode == 0, success, result.stderr)
 
 
 class WorkflowGovernanceParserTests(unittest.TestCase):
@@ -509,11 +546,11 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
   push:
     branches: [main, develop, dev]
     paths:
-      - 'ccr-ui/**'
+      - 'ccr-desktop/**'
   pull_request:
     branches: [main, develop, dev]
     paths:
-      - 'ccr-ui/**'
+      - 'ccr-desktop/**'
       - 'justfile'
 """
 
@@ -523,10 +560,10 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
         )
         self.assertEqual(
             workflow_event_values(workflow, "pull_request", "paths"),
-            {"ccr-ui/**", "justfile"},
+            {"ccr-desktop/**", "justfile"},
         )
         self.assertEqual(
-            workflow_event_values(workflow, "push", "paths"), {"ccr-ui/**"}
+            workflow_event_values(workflow, "push", "paths"), {"ccr-desktop/**"}
         )
 
     def test_missing_event_is_reported_as_empty(self) -> None:
@@ -540,19 +577,11 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
     def test_surface_paths_match_nested_and_exact_files(self) -> None:
         self.assertTrue(path_matches("crates/ccr/src/main.rs", SURFACE_PATHS["root"]))
         self.assertTrue(path_matches("justfile", SURFACE_PATHS["vscode"]))
-        self.assertTrue(
-            path_matches(
-                "ccr-ui/src-tauri/src/main.rs", SURFACE_PATHS["tauri"]
-            )
-        )
-        self.assertFalse(path_matches("README.md", SURFACE_PATHS["frontend"]))
-        self.assertFalse(is_relevant("frontend", ["ccr-ui/README.md", "docs/README.md"]))
-        self.assertFalse(is_relevant("root", ["README.md", "docs/guide/quick-start.md"]))
-        self.assertFalse(is_relevant("frontend", ["docs/index.md", "docs/guide/quick-start.md"]))
-        self.assertFalse(is_relevant("tauri", ["docs/guide/quick-start.md"]))
-        self.assertFalse(is_relevant("vscode", ["docs/index.md", "ccr-vscode/README.md"]))
-        self.assertTrue(is_relevant("frontend", ["docs/.vitepress/config.mjs"]))
-        self.assertTrue(is_relevant("frontend", ["docs/package.json"]))
+        self.assertTrue(path_matches("ccr-desktop/src/main.rs", SURFACE_PATHS["gpui"]))
+        self.assertTrue(is_relevant("gpui", ["ccr-desktop/README.md", r".\ccr-desktop\src\main.rs"]))
+        self.assertTrue(is_relevant("gpui", ["scripts/ci/install_prebuilt_tool.sh"]))
+        self.assertTrue(is_relevant("root", ["docs/.vitepress/config.mjs"]))
+        self.assertTrue(is_relevant("root", ["docs/package.json"]))
         self.assertTrue(is_relevant("root", ["docs/agents/harnesses.md"]))
         self.assertTrue(is_relevant("root", ["skills/ccr-cli/SKILL.md"]))
         self.assertTrue(is_relevant("root", ["skills/ccr-cli/README.md"]))
@@ -560,13 +589,20 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
         self.assertTrue(is_relevant("root", ["./.github/copilot-instructions.md"]))
         self.assertFalse(is_relevant("root", ["./README.md"]))
         self.assertFalse(is_relevant("root", [".skills/README.md"]))
-        self.assertFalse(is_relevant("frontend", ["skills/ccr-cli/README.md"]))
+        self.assertFalse(is_relevant("gpui", ["skills/ccr-cli/README.md"]))
         self.assertFalse(is_relevant("vscode", ["skills/ccr-cli/SKILL.md"]))
-        self.assertTrue(is_relevant("frontend", ["ccr-ui/README.md", "ccr-ui/src/App.tsx"]))
-        self.assertTrue(is_relevant("frontend", ["scripts/ci/frontend_check.py"]))
-        self.assertTrue(is_relevant("frontend", ["scripts/ci/install_prebuilt_tool.sh"]))
         self.assertTrue(is_relevant("vscode", ["scripts/ci/install_prebuilt_tool.py"]))
-        self.assertFalse(is_relevant("vscode", ["scripts/ci/frontend_check.py"]))
+
+    def test_unrelated_and_retired_product_changes_skip_all_heavy_jobs(self) -> None:
+        self.assertEqual(set(SURFACE_PATHS), {"root", "gpui", "vscode"})
+        paths = [
+            "README.md", "docs/index.md", "docs/guide/quick-start.md", "ccr-desktop/README.md",
+            "ccr-vscode/README.md", "ccr-ui/package.json", "ccr-ui/bun.lock", "ccr-ui/src/App.tsx",
+            "ccr-ui/src-tauri/Cargo.lock", "ccr-ui/src-tauri/src/main.rs", ".cargo/tauri-ci.toml",
+        ]
+        for surface in SURFACE_PATHS:
+            with self.subTest(surface=surface):
+                self.assertFalse(is_relevant(surface, paths))
 
     def test_relevance_is_true_when_any_changed_path_matches(self) -> None:
         self.assertTrue(
@@ -583,9 +619,17 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
 
     def test_cargo_config_inputs_trigger_only_consumer_surfaces(self) -> None:
         expected = {
-            ".cargo/tauri-ci.toml": {"tauri"},
-            ".cargo/config.toml": {"root", "tauri"},
+            ".cargo/config.toml": {"root", "gpui"},
             ".cargo/audit.toml": {"root"},
+            "ccr-desktop/.cargo/config.toml": {"gpui"},
+            "ccr-desktop/.cargo/audit.toml": {"gpui"},
+            "ccr-desktop/Cargo.lock": {"root", "gpui"},
+            "ccr-desktop/Cargo.toml": {"root", "gpui"},
+            "crates/ccr-core/src/lib.rs": {"root", "gpui"},
+            "Cargo.toml": {"root", "gpui"},
+            "Cargo.lock": {"root"},
+            "docs/scripts/audit-docs.mjs": {"root"},
+            "ccr-vscode/src/extension.ts": {"vscode"},
         }
         for path, surfaces in expected.items():
             for surface in SURFACE_PATHS:
@@ -693,9 +737,6 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
             "release.yml": """steps:
   - uses: actions/setup-node@0123456789012345678901234567890123456789
     with:
-      node-version: 24.20.0
-  - uses: actions/setup-node@0123456789012345678901234567890123456789
-    with:
       node-version: 24.19.0
 """,
             "vscode-ci.yml": """steps:
@@ -713,7 +754,7 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
         failures = node_pin_failures(workflows)
 
         self.assertTrue(
-            any("release.yml: expected 2 Node 24.20.0" in item for item in failures)
+            any("release.yml: expected 1 Node 24.20.0" in item for item in failures)
         )
         self.assertTrue(
             any("unexpected.yml: unexpected Node setup input" in item for item in failures)
@@ -722,9 +763,6 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
     def test_unrelated_node_version_cannot_mask_an_unpinned_setup_step(self) -> None:
         workflows = {
             "release.yml": """steps:
-  - uses: actions/setup-node@0123456789012345678901234567890123456789
-    with:
-      node-version: 24.20.0
   - uses: actions/setup-node@0123456789012345678901234567890123456789
   - uses: example/action@0123456789012345678901234567890123456789
     with:
@@ -739,7 +777,7 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
 
         failures = node_pin_failures(workflows)
 
-        self.assertTrue(any("release.yml: expected 2" in item for item in failures))
+        self.assertTrue(any("release.yml: expected 1" in item for item in failures))
 
     def test_bun_toolchain_pin_has_one_canonical_source(self) -> None:
         self.assertEqual(canonical_bun_version(self.ROOT), "1.4.0")
@@ -782,9 +820,8 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
             )
             for name in (
                 "ci.yml",
-                "frontend-ci.yml",
+                "gpui-ci.yml",
                 "release.yml",
-                "tauri-rust-ci.yml",
                 "vscode-ci.yml",
             )
         }
@@ -798,13 +835,17 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
             ordinary_workflow = (
                 workflow.replace(msrv_job, "", 1) if name == "ci.yml" else workflow
             )
+            if name == "release.yml":
+                desktop = workflow_job_block(workflow, "build-gpui")
+                self.assertEqual(rust_toolchain_inputs(desktop), [DESKTOP_TOOLCHAIN])
+                ordinary_workflow = workflow.replace(desktop, "", 1)
             with self.subTest(workflow=name):
                 if name in NO_RUST_WORKFLOWS:
                     self.assertEqual(rust_toolchain_inputs(ordinary_workflow), [])
                 else:
                     self.assertEqual(
                         set(rust_toolchain_inputs(ordinary_workflow)),
-                        {DEVELOPMENT_RUST_TOOLCHAIN},
+                        {DESKTOP_TOOLCHAIN if name == "gpui-ci.yml" else DEVELOPMENT_RUST_TOOLCHAIN},
                     )
         self.assertEqual(speed_failures(workflows), [])
 
@@ -812,50 +853,14 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
         self.assertIn("workspace-msrv", root_required)
         self.assertIn("MSRV:", root_required)
 
-    def test_tauri_rust_gates_use_a_tracked_frontend_fixture(self) -> None:
-        cargo_config = (self.ROOT / ".cargo" / "tauri-ci.toml").read_text(
-            encoding="utf-8"
-        )
-        root_justfile = (self.ROOT / "justfile").read_text(encoding="utf-8")
-        ui_justfile = (self.ROOT / "ccr-ui" / "justfile").read_text(
-            encoding="utf-8"
-        )
-
-        self.assertIn('frontendDist":"ci-dist"', cargo_config)
-        self.assertTrue(
-            (self.ROOT / "ccr-ui" / "src-tauri" / "ci-dist" / "index.html").is_file()
-        )
-        self.assertIn("cargo --config .cargo/tauri-ci.toml test", root_justfile)
-        self.assertIn(
-            "cargo --config .cargo/tauri-ci.toml llvm-cov", root_justfile
-        )
-        self.assertIn("scripts/generate-bindings.mjs", ui_justfile)
-        generator = (self.ROOT / "ccr-ui" / "scripts" / "generate-bindings.mjs").read_text(encoding="utf-8")
-        self.assertIn("'--config', '../.cargo/tauri-ci.toml', 'test'", generator)
-
     def test_root_fmt_repairs_json_before_fmt_check(self) -> None:
         root_justfile = (self.ROOT / "justfile").read_text(encoding="utf-8")
 
         self.assertIn("fmt: json-format", root_justfile)
         self.assertIn("fmt-check: json-format-check", root_justfile)
 
-    def test_tauri_bindings_check_compares_against_the_worktree_baseline(self) -> None:
-        ui_justfile = (self.ROOT / "ccr-ui" / "justfile").read_text(
-            encoding="utf-8"
-        )
-
-        self.assertIn("scripts/check-generated-bindings.mjs", ui_justfile)
-        self.assertIn("scripts/generate-bindings.mjs", ui_justfile)
-        generator = (self.ROOT / "ccr-ui" / "scripts" / "generate-bindings.mjs").read_text(encoding="utf-8")
-        self.assertIn("./scripts/normalize-generated-bindings.mjs", generator)
-        self.assertIn("withGeneratedDirectory", generator)
-        self.assertNotIn("git status --porcelain -- src/types/generated", ui_justfile)
-        self.assertTrue(
-            (self.ROOT / "ccr-ui" / "scripts" / "check-generated-bindings.mjs").is_file()
-        )
-
     def test_quality_workflows_push_main_without_cancelling_it(self) -> None:
-        for name in ("ci.yml", "frontend-ci.yml", "tauri-rust-ci.yml", "vscode-ci.yml"):
+        for name in ("ci.yml", "gpui-ci.yml", "vscode-ci.yml"):
             workflow = (self.ROOT / ".github" / "workflows" / name).read_text(
                 encoding="utf-8"
             )
@@ -872,28 +877,8 @@ class WorkflowGovernanceParserTests(unittest.TestCase):
                 "cancel-in-progress: ${{ github.event_name == 'pull_request' }}",
                 workflow,
             )
-            self.assertNotIn("pull_request:\n    paths:", workflow)
-
-    def test_react_smoke_coverage_threshold_is_seventy_percent(self) -> None:
-        smoke_config = (self.ROOT / "ccr-ui" / "vitest.smoke.config.ts").read_text(
-            encoding="utf-8"
-        )
-
-        self.assertIn("thresholds", smoke_config)
-        self.assertIn("lines: 70", smoke_config)
-
-    def test_tauri_linux_gate_installs_pinned_bun_for_bindings(self) -> None:
-        workflow = (
-            self.ROOT / ".github" / "workflows" / "tauri-rust-ci.yml"
-        ).read_text(encoding="utf-8")
-        linux_job = workflow_job_block(workflow, "tauri-linux-required")
-
-        self.assertIn(
-            "oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6",
-            linux_job,
-        )
-        self.assertEqual(bun_version_inputs(linux_job), ["1.4.0"])
-        self.assertIn("run: just tauri-ci", linux_job)
+            for key in ("paths", "paths-ignore"):
+                self.assertFalse(workflow_event_values(workflow, "pull_request", key))
 
 
 if __name__ == "__main__":

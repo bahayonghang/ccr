@@ -1,0 +1,136 @@
+name: GPUI CI
+
+on:
+  pull_request:
+    branches: [main, develop, dev]
+  push:
+    branches: [main]
+
+# 不在工作流入口过滤路径，确保无关变更也能报告 GPUI Required。
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # 从根目录运行的缓存工具也必须使用独立桌面工具链。
+  RUSTUP_TOOLCHAIN: 1.100.1
+
+jobs:
+  changes:
+    name: GPUI Change Detection
+    runs-on: ubuntu-24.04
+    outputs:
+      relevant: ${{ steps.relevance.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 0
+      - name: Detect GPUI changes
+        id: relevance
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = "push" ]; then
+            echo "relevant=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          python3 scripts/ci/ci_surface_policy.py --surface gpui --base "$BASE_SHA" --head "$HEAD_SHA" >> "$GITHUB_OUTPUT"
+
+  gpui-validation:
+    name: GPUI Validation (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      actions: write
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Setup desktop Rust
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.100.1
+          components: clippy,rustfmt
+      - name: Cache GPUI dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          prefix-key: ccr1
+          shared-key: gpui-${{ env.RUSTUP_TOOLCHAIN }}-${{ runner.os }}
+          add-job-id-key: false
+          workspaces: ccr-desktop
+          cache-all-crates: false
+          cache-workspace-crates: false
+          cache-bin: false
+          cache-on-failure: true
+      - name: Install Linux development libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libssl-dev libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev
+      - name: Resolve the macOS test temporary directory
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          physical_tmpdir="$(cd -P -- "${TMPDIR:-/tmp}" && pwd -P)"
+          printf 'TMPDIR=%s\n' "$physical_tmpdir" >> "$GITHUB_ENV"
+      - name: Install just
+        shell: bash
+        run: bash scripts/ci/install_prebuilt_tool.sh just
+      - name: Validate desktop workspace
+        run: just gpui-ci
+
+  gpui-audit:
+    name: GPUI Security Audit
+    needs: changes
+    if: needs.changes.outputs.relevant == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Setup desktop Rust
+        uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
+        with:
+          toolchain: 1.100.1
+      - name: Install just and cargo-audit
+        shell: bash
+        run: |
+          bash scripts/ci/install_prebuilt_tool.sh just
+          bash scripts/ci/install_prebuilt_tool.sh cargo-audit
+      - name: Audit the desktop lockfile
+        run: just gpui-audit
+
+  gpui-required:
+    name: GPUI Required
+    if: ${{ always() }}
+    needs: [changes, gpui-validation, gpui-audit]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Enforce relevant GPUI results
+        env:
+          DETECTION: ${{ needs.changes.result }}
+          RELEVANT: ${{ needs.changes.outputs.relevant }}
+          VALIDATION: ${{ needs.gpui-validation.result }}
+          AUDIT: ${{ needs.gpui-audit.result }}
+        run: |
+          set -eu
+          test "$DETECTION" = success
+          if [ "$RELEVANT" = false ]; then
+            test "$VALIDATION" = skipped
+            test "$AUDIT" = skipped
+            exit 0
+          fi
+          test "$RELEVANT" = true
+          test "$VALIDATION" = success
+          test "$AUDIT" = success

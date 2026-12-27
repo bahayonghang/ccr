@@ -20,8 +20,31 @@ env:
   PROJECT_NAME: ccr
 
 jobs:
+  version:
+    name: Verify release tag
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Check workspace, GPUI and extension versions
+        id: tag
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/version/version-sync.sh --check
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Expected tag v$version, got $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   # 🏗️ 多平台构建并发布
   build-and-release:
+    needs: version
     name: Build ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
     strategy:
@@ -46,11 +69,6 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Get version from tag
-        id: get_version
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-        shell: bash
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
@@ -78,28 +96,28 @@ jobs:
         if: matrix.archive == 'tar.gz'
         run: |
           cd target/${{ matrix.target }}/release
-          tar czf ${{ env.PROJECT_NAME }}-${{ steps.get_version.outputs.version }}-${{ matrix.target }}.tar.gz ${{ env.PROJECT_NAME }}
-          shasum -a 256 ${{ env.PROJECT_NAME }}-${{ steps.get_version.outputs.version }}-${{ matrix.target }}.tar.gz > ${{ env.PROJECT_NAME }}-${{ steps.get_version.outputs.version }}-${{ matrix.target }}.tar.gz.sha256
-          mv ${{ env.PROJECT_NAME }}-${{ steps.get_version.outputs.version }}-${{ matrix.target }}.tar.gz* ../../../
+          tar czf ${{ env.PROJECT_NAME }}-${{ needs.version.outputs.version }}-${{ matrix.target }}.tar.gz ${{ env.PROJECT_NAME }}
+          shasum -a 256 ${{ env.PROJECT_NAME }}-${{ needs.version.outputs.version }}-${{ matrix.target }}.tar.gz > ${{ env.PROJECT_NAME }}-${{ needs.version.outputs.version }}-${{ matrix.target }}.tar.gz.sha256
+          mv ${{ env.PROJECT_NAME }}-${{ needs.version.outputs.version }}-${{ matrix.target }}.tar.gz* ../../../
         shell: bash
 
       - name: Prepare release assets (Windows)
         if: matrix.archive == 'zip'
         run: |
           cd target/${{ matrix.target }}/release
-          7z a ${{ env.PROJECT_NAME }}-${{ steps.get_version.outputs.version }}-${{ matrix.target }}.zip ${{ env.PROJECT_NAME }}.exe
-          sha256sum ${{ env.PROJECT_NAME }}-${{ steps.get_version.outputs.version }}-${{ matrix.target }}.zip > ${{ env.PROJECT_NAME }}-${{ steps.get_version.outputs.version }}-${{ matrix.target }}.zip.sha256
-          mv ${{ env.PROJECT_NAME }}-${{ steps.get_version.outputs.version }}-${{ matrix.target }}.zip* ../../../
+          7z a ${{ env.PROJECT_NAME }}-${{ needs.version.outputs.version }}-${{ matrix.target }}.zip ${{ env.PROJECT_NAME }}.exe
+          sha256sum ${{ env.PROJECT_NAME }}-${{ needs.version.outputs.version }}-${{ matrix.target }}.zip > ${{ env.PROJECT_NAME }}-${{ needs.version.outputs.version }}-${{ matrix.target }}.zip.sha256
+          mv ${{ env.PROJECT_NAME }}-${{ needs.version.outputs.version }}-${{ matrix.target }}.zip* ../../../
         shell: bash
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           files: |
-            ${{ env.PROJECT_NAME }}-${{ steps.get_version.outputs.version }}-${{ matrix.target }}.${{ matrix.archive }}
-            ${{ env.PROJECT_NAME }}-${{ steps.get_version.outputs.version }}-${{ matrix.target }}.${{ matrix.archive }}.sha256
+            ${{ env.PROJECT_NAME }}-${{ needs.version.outputs.version }}-${{ matrix.target }}.${{ matrix.archive }}
+            ${{ env.PROJECT_NAME }}-${{ needs.version.outputs.version }}-${{ matrix.target }}.${{ matrix.archive }}.sha256
           body: |
-            ## CCR ${{ steps.get_version.outputs.version }}
+            ## CCR ${{ needs.version.outputs.version }}
 
             ### 📥 下载链接
 
@@ -108,6 +126,8 @@ jobs:
             - **Linux x86_64 (GNU)**：适用于大多数 Linux 发行版（Ubuntu/Debian/Fedora/Arch 等）
             - **Windows x86_64**：适用于 Windows 10/11 64位系统
             - **macOS Apple Silicon (ARM64)**：适用于 M1/M2/M3/M4 芯片的 Mac
+
+            **GPUI 桌面端**：下载对应平台的 `ccr-gpui-*.zip`，完整解压后运行 `ccr-gpui`（Windows 为 `ccr-gpui.exe`）。请保留同目录中的配套 `ccr`，不要用单独下载的 CLI 替换它。
 
             ### 📋 更新日志
 
@@ -118,7 +138,7 @@ jobs:
             **Linux/macOS:**
             ```bash
             # 下载并安装 (替换为你的平台对应的文件)
-            curl -L https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/ccr-${{ steps.get_version.outputs.version }}-x86_64-unknown-linux-gnu.tar.gz | tar xz
+            curl -L https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/ccr-${{ needs.version.outputs.version }}-x86_64-unknown-linux-gnu.tar.gz | tar xz
             sudo mv ccr /usr/local/bin/
 
             # 验证安装
@@ -146,10 +166,10 @@ jobs:
 
             ```bash
             # Linux/macOS
-            sha256sum -c ccr-${{ steps.get_version.outputs.version }}-<target>.tar.gz.sha256
+            sha256sum -c ccr-${{ needs.version.outputs.version }}-<target>.tar.gz.sha256
 
             # Windows (PowerShell)
-            Get-FileHash ccr-${{ steps.get_version.outputs.version }}-<target>.zip -Algorithm SHA256
+            Get-FileHash ccr-${{ needs.version.outputs.version }}-<target>.zip -Algorithm SHA256
             ```
           draft: false
           prerelease: false
@@ -158,17 +178,13 @@ jobs:
 
   # 🧩 VS Code 扩展构建（.vsix）
   build-vscode:
+    needs: version
     name: Build VS Code Extension
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Get version from tag
-        id: get_version
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-        shell: bash
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -191,145 +207,119 @@ jobs:
         working-directory: ccr-vscode
         run: |
           npm run build -- --minify
-          npx vsce package --no-dependencies -o ccr-vscode-${{ steps.get_version.outputs.version }}.vsix
+          npx vsce package --no-dependencies -o ccr-vscode-${{ needs.version.outputs.version }}.vsix
 
       - name: Generate SHA256
         working-directory: ccr-vscode
         run: |
-          sha256sum ccr-vscode-${{ steps.get_version.outputs.version }}.vsix > ccr-vscode-${{ steps.get_version.outputs.version }}.vsix.sha256
+          sha256sum ccr-vscode-${{ needs.version.outputs.version }}.vsix > ccr-vscode-${{ needs.version.outputs.version }}.vsix.sha256
 
       - name: Upload to GitHub Release
         uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:
           files: |
-            ccr-vscode/ccr-vscode-${{ steps.get_version.outputs.version }}.vsix
-            ccr-vscode/ccr-vscode-${{ steps.get_version.outputs.version }}.vsix.sha256
+            ccr-vscode/ccr-vscode-${{ needs.version.outputs.version }}.vsix
+            ccr-vscode/ccr-vscode-${{ needs.version.outputs.version }}.vsix.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  # 🖥️ Tauri 桌面应用构建
-  build-tauri:
-    name: Build Tauri ${{ matrix.platform }}
-    needs: [build-and-release]
+  build-gpui:
+    name: Package GPUI (${{ matrix.platform }})
+    needs: [version, build-and-release]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: linux
-            os: ubuntu-22.04
-          - platform: windows
-            os: windows-latest
-          - platform: macos
-            os: macos-latest
-
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+          - os: windows-2025
+            platform: windows-amd64
+          - os: macos-15
+            platform: darwin-arm64
+    env:
+      RUSTUP_TOOLCHAIN: 1.100.1
+      ARCHIVE: ccr-gpui-${{ needs.version.outputs.version }}-${{ matrix.platform }}.zip
     steps:
-      - name: Checkout code
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.20.0
-
-      - name: Setup Rust
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Setup desktop Rust
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
-          toolchain: 1.98.0
-
-      - name: Setup Bun 1.4.0
-        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.0
-
-      - name: Cache Bun download cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('ccr-ui/bun.lock', 'docs/bun.lock') }}
-          restore-keys: bun-${{ runner.os }}-
-
-      - name: Cache Rust dependencies
+          toolchain: 1.100.1
+      - name: Cache GPUI dependencies
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: ccr1
-          shared-key: release-tauri-1.98-${{ runner.os }}
+          shared-key: release-gpui-${{ env.RUSTUP_TOOLCHAIN }}-${{ runner.os }}
           add-job-id-key: false
-          workspaces: ccr-ui/src-tauri
+          workspaces: ccr-desktop
           cache-all-crates: false
           cache-workspace-crates: false
           cache-bin: false
           cache-on-failure: true
-
-      - name: Install Linux dependencies
-        if: matrix.platform == 'linux'
+      - name: Install Linux development libraries
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libwayland-dev libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - name: Install frontend dependencies
-        working-directory: ccr-ui
-        run: bun install --frozen-lockfile
-
-      - name: Resolve existing GitHub Release ID
-        id: release
+          sudo apt-get install -y build-essential pkg-config libssl-dev libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev \
+            libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-shm0-dev
+      - name: Install just
         shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/ci/install_prebuilt_tool.sh just
+      - name: Package desktop and matching CLI
+        run: just gpui-package
+      - name: Generate GPUI SHA256
+        shell: bash
+        working-directory: ccr-desktop/target/package
         run: |
-          release_id="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq '.id')"
-          if [ -z "$release_id" ]; then
-            echo "Failed to resolve GitHub Release ID for ${GITHUB_REF_NAME}" >&2
-            exit 1
+          set -euo pipefail
+          test -s "$ARCHIVE"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
+          else
+            sha256sum "$ARCHIVE" > "$ARCHIVE.sha256"
           fi
-          echo "id=${release_id}" >> "$GITHUB_OUTPUT"
-
-      - name: Build Tauri app
-        uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1.0.0
+      - name: Upload GPUI portable package
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          fail_on_unmatched_files: true
+          files: |
+            ccr-desktop/target/package/${{ env.ARCHIVE }}
+            ccr-desktop/target/package/${{ env.ARCHIVE }}.sha256
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: ccr-ui
-          releaseId: ${{ steps.release.outputs.id }}
-          uploadUpdaterJson: false
 
   # 📢 发布后汇总
   post-release:
     name: Post Release Summary
-    needs: [build-and-release, build-vscode, build-tauri]
+    needs: [version, build-and-release, build-vscode, build-gpui]
     runs-on: ubuntu-latest
     steps:
-      - name: Get version from tag
-        id: get_version
-        run: echo "version=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-
       - name: Summary
         run: |
-          echo "## ✅ Release ${{ steps.get_version.outputs.version }} 构建完成！" >> $GITHUB_STEP_SUMMARY
+          echo "## ✅ Release ${{ needs.version.outputs.version }} 构建完成！" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### 📦 CLI 产物（3个主流平台）" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "| 平台 | 文件 | 校验和 |" >> $GITHUB_STEP_SUMMARY
           echo "|------|------|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| 🐧 Linux | \`ccr-${{ steps.get_version.outputs.version }}-x86_64-unknown-linux-gnu.tar.gz\` | ✓ |" >> $GITHUB_STEP_SUMMARY
-          echo "| 🪟 Windows | \`ccr-${{ steps.get_version.outputs.version }}-x86_64-pc-windows-msvc.zip\` | ✓ |" >> $GITHUB_STEP_SUMMARY
-          echo "| 🍎 macOS ARM | \`ccr-${{ steps.get_version.outputs.version }}-aarch64-apple-darwin.tar.gz\` | ✓ |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🐧 Linux | \`ccr-${{ needs.version.outputs.version }}-x86_64-unknown-linux-gnu.tar.gz\` | ✓ |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🪟 Windows | \`ccr-${{ needs.version.outputs.version }}-x86_64-pc-windows-msvc.zip\` | ✓ |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🍎 macOS ARM | \`ccr-${{ needs.version.outputs.version }}-aarch64-apple-darwin.tar.gz\` | ✓ |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### 🧩 VS Code 扩展" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- \`ccr-vscode-${{ steps.get_version.outputs.version }}.vsix\` (含 SHA256)" >> $GITHUB_STEP_SUMMARY
+          echo "- \`ccr-vscode-${{ needs.version.outputs.version }}.vsix\` (含 SHA256)" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "### 🖥️ 桌面应用 (Tauri)" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| 平台 | 格式 |" >> $GITHUB_STEP_SUMMARY
-          echo "|------|------|" >> $GITHUB_STEP_SUMMARY
-          echo "| 🐧 Linux | AppImage, deb |" >> $GITHUB_STEP_SUMMARY
-          echo "| 🪟 Windows | msi, exe |" >> $GITHUB_STEP_SUMMARY
-          echo "| 🍎 macOS | dmg, app |" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### GPUI 桌面端（未签名便携 ZIP，含配套 CLI）" >> "$GITHUB_STEP_SUMMARY"
+          for platform in linux-x86_64 windows-amd64 darwin-arm64; do
+            echo "- \`ccr-gpui-${{ needs.version.outputs.version }}-${platform}.zip\` (含 SHA256)" >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "### 🔗 链接" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "- [📥 下载 Release](https://github.com/${{ github.repository }}/releases/tag/v${{ steps.get_version.outputs.version }})" >> $GITHUB_STEP_SUMMARY
+          echo "- [📥 下载 Release](https://github.com/${{ github.repository }}/releases/tag/v${{ needs.version.outputs.version }})" >> $GITHUB_STEP_SUMMARY
           echo "- [📋 查看所有版本](https://github.com/${{ github.repository }}/releases)" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "---" >> $GITHUB_STEP_SUMMARY

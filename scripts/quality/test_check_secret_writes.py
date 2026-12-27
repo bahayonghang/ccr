@@ -29,7 +29,7 @@ class SecretWritesPolicyTests(unittest.TestCase):
     def test_atomic_writer_without_secret_is_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            target = root / "ccr-ui/src-tauri/src/commands/codex.rs"
+            target = root / "ccr-desktop/src/runtime/platforms/accounts.rs"
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(
                 "fn save(p: &Path, s: &str) { let _ = AtomicWriter::new(p).write_string(s); }\n",
