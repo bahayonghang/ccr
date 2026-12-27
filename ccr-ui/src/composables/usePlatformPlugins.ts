@@ -21,7 +21,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { useCallback, useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 // 过渡期接线（批次 4）：Pinia 已删，Zustand 单例经 getState() 提供同名 API。
-import { useUIStore } from '@/shell/stores/ui'
+import { useUIStore } from '@/stores/ui'
 import {
   listGeminiPlugins,
   addGeminiPlugin,
@@ -30,10 +30,10 @@ import {
   toggleGeminiPlugin,
 } from '@/api'
 import { genericPlatformDescriptors } from '@/config/platformDescriptors'
-import { mcpKeys } from '@/features/mcp/queries'
+import { mcpKeys } from '@/stores/queries/mcp'
 import type { TranslateFunction } from '@/utils/tf'
 import type { Plugin as PluginType, PluginRequest } from '@/types'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 
 // ============ 类型定义 ============
 

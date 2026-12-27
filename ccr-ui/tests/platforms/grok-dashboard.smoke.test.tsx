@@ -24,7 +24,7 @@ vi.mock('@/api/runtime/system', () => ({
 }))
 
 import { useGrokDashboard } from '@/composables/useGrokDashboard'
-import { grokKeys } from '@/features/grok/queries'
+import { grokKeys } from '@/stores/queries/grok'
 
 const t = (key: string) => key
 

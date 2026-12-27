@@ -7,7 +7,7 @@ import {
   useUsageCapabilities,
   useUsageDashboard,
   useUsageHeatmap,
-} from './queries'
+} from '../../stores/queries/usage'
 import { useUsageImport } from './useUsageImport'
 import { useUsageLogsPager } from './useUsageLogsPager'
 import { useUsageViewStore } from './stores'

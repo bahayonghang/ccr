@@ -1,6 +1,6 @@
 # Dashboard Presentation Contracts
 
-> Executable contracts for `ccr-ui/src/views/dashboard/dashboardPresentation.ts` and the `DashboardView.tsx` children it feeds (`DashboardNextActions`, `DashboardUsageMovement`, `DashboardSignalStream`, `DashboardPlatformMatrix`) under `ccr-ui/src/features/usage/dashboard/`. Readiness copy, pill, and reason checklist render in `DashboardView` itself (`08-25-home-runtime-layout` removed `DashboardReadinessLedger`).
+> Executable contracts for `ccr-ui/src/utils/dashboard/dashboardPresentation.ts` and the `DashboardView.tsx` children it feeds (`DashboardNextActions`, `DashboardUsageMovement`, `DashboardSignalStream`, `DashboardPlatformMatrix`) under `ccr-ui/src/features/usage/dashboard/`. Readiness copy, pill, and reason checklist render in `DashboardView` itself (`08-25-home-runtime-layout` removed `DashboardReadinessLedger`).
 
 ---
 

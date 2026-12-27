@@ -5,7 +5,7 @@ import {
   getUsageTokenRowChartTotal,
   sumUsageTokenBreakdownRow,
   toUsageTokenBreakdownRows,
-} from '@/views/usage/usageTokenBreakdown'
+} from '@/utils/usage/usageTokenBreakdown'
 
 const trend = (overrides: Partial<DailyTrend> = {}): DailyTrend => ({
   date: '2026-05-21',

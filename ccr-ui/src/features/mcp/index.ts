@@ -1,4 +1,4 @@
-export { mcpKeys } from './queries'
+export { mcpKeys } from '../../stores/queries/mcp'
 export { McpManagerView } from './McpManagerView'
 export { loadMcpManagerView, mcpRouteLoaders } from './routeLoaders'
 export { McpListPanel } from '@/features/platform/mcp/McpListPanel'

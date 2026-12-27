@@ -7,7 +7,7 @@ import {
   toggleUnifiedMcp,
   updateUnifiedMcp,
 } from '@/api'
-import { mcpKeys } from '@/features/mcp/queries'
+import { mcpKeys } from '@/stores/queries/mcp'
 import type { UnknownRecord } from '@/types/common'
 import type {
   McpScopeFilter,
@@ -18,7 +18,7 @@ import type {
   UnifiedMcpRequest,
   UnifiedMcpServer,
 } from '@/types/unifiedMcp'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { ALL_PLATFORMS, toSuccessMessage } from './mcp-constants'
 import { mcpNotify } from './notify'
 

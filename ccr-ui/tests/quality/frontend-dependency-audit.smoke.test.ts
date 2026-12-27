@@ -89,7 +89,7 @@ describe('frontend dependency audit policy', () => {
     expect(resolvedVersions).toEqual(new Set(patchedVersions))
   })
 
-  it.each(['micromatch', 'tinyglobby', 'vite'])('blocks repeating extglobs for %s', (consumer) => {
+  it.each(['@boundaries/elements', 'stylelint', 'tinyglobby', 'vite', 'vitest'])('blocks repeating extglobs for %s', (consumer) => {
     const requireFromConsumer = createRequire(requireFromUi.resolve(consumer))
     const match = requireFromConsumer('picomatch') as (pattern: string) => (input: string) => boolean
 

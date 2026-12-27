@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { isTauriEnvironment, TauriRuntimeApi } from '@/api/runtime/environment'
 import { SIcon } from '@/ui'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { useAppT } from '@/i18n'
 
 export function ConfigsRuntimeBadge() {

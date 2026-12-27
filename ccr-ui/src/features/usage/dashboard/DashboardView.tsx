@@ -3,7 +3,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { getCliVersions, getSystemInfo } from '@/api'
 import { getErrorMessage } from '@/utils/errorHandler'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { perfMark, shouldLogPerfTelemetry } from '@/utils/perfTelemetry'
 import { readPrefersReducedMotion } from '@/utils/reducedMotion'
 import { scheduleWhenIdle } from '@/utils/scheduling'
@@ -14,8 +14,8 @@ import {
   buildDashboardPresentation,
   type DashboardBackendStatus,
   type DashboardPlatformSource,
-} from '@/views/dashboard/dashboardPresentation'
-import { homeUsageKeys, usageKeys, useHomeUsageOverview } from '../queries'
+} from '@/utils/dashboard/dashboardPresentation'
+import { homeUsageKeys, usageKeys, useHomeUsageOverview } from '../../../stores/queries/usage'
 import { hydrateUsageLocale, useUsageT } from '../translate'
 import { useUsageImport } from '../useUsageImport'
 import { useUsageBootstrapImport } from '../useUsageDashboardEffects'

@@ -7,23 +7,23 @@ import {
   getUsageRangePresetImportDays,
   getUsageRangePresetSpanDays,
   type UsageRangePreset,
-} from '@/views/usage/dateWindow'
+} from '@/utils/usage/dateWindow'
 import {
   buildUsageDashboardPresentation,
   selectTrendGranularity,
   type UsageTrendSeriesItem,
-} from '@/views/usage/usageDashboardPresentation'
+} from '@/utils/usage/usageDashboardPresentation'
 import {
   buildChartTheme,
   buildDistributionPieOptions,
   buildTrendChartOptions,
   getTrendTickAmount,
-} from '@/views/usage/usageChartOptions'
-import { formatCost, formatTokens } from '@/views/usage/usageSummaryCards'
-import { buildSelectedPlatformLabel, buildSelectedWindowLabel } from '@/views/usage/usageOverviewInsights'
-import { buildUsageOpsCockpit } from '@/views/usage/usageOpsCockpit'
-import { buildUsageDiagnosticsSummary } from '@/views/usage/usageDiagnostics'
-import { buildDashboardMetaItems } from '@/views/usage/usageOverviewInsights'
+} from '@/utils/usage/usageChartOptions'
+import { formatCost, formatTokens } from '@/utils/usage/usageSummaryCards'
+import { buildSelectedPlatformLabel, buildSelectedWindowLabel } from '@/utils/usage/usageOverviewInsights'
+import { buildUsageOpsCockpit } from '@/utils/usage/usageOpsCockpit'
+import { buildUsageDiagnosticsSummary } from '@/utils/usage/usageDiagnostics'
+import { buildDashboardMetaItems } from '@/utils/usage/usageOverviewInsights'
 import { hydrateUsageLocale, useUsageT } from './translate'
 import { useUsageDashboardData } from './useUsageDashboardData'
 import { useUsageViewStore } from './stores'

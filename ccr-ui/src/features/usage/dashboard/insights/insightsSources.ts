@@ -1,5 +1,5 @@
 import { USAGE_PLATFORM_IDS, type UsagePlatform } from '@/types/usage'
-import { isUsagePlatform, usageSourceFallbackLabel } from '@/views/usage/usageSources'
+import { isUsagePlatform, usageSourceFallbackLabel } from '@/utils/usage/usageSources'
 
 // 来源键 → 颜色 token 名（token 名用 kebab case，见 DESIGN.md Platform Identity）
 const SOURCE_TOKEN_NAMES = {

@@ -33,7 +33,7 @@ const loggerMocks = vi.hoisted(() => ({
 
 vi.mock('@/api', () => apiMocks)
 vi.mock('@tauri-apps/api/event', () => eventMocks)
-vi.mock('@/utils/logger', () => ({ logger: loggerMocks }))
+vi.mock('@/logger', () => ({ logger: loggerMocks }))
 
 import {
   createCheckinDataState,

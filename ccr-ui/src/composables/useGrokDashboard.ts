@@ -14,7 +14,7 @@ import {
   fetchGrokVersion,
   grokKeys,
   type GrokOverviewLoadResult,
-} from '@/features/grok/queries'
+} from '@/stores/queries/grok'
 import { getErrorMessage } from '@/utils/errorHandler'
 
 export type GrokDashboardTone = 'success' | 'warning' | 'danger' | 'neutral'

@@ -1,4 +1,4 @@
-import type { LogLevel } from '@/utils/logger'
+import type { LogLevel } from '@/logger'
 
 export type MonitoringLevel = LogLevel
 

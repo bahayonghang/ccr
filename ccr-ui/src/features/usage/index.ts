@@ -21,5 +21,5 @@ export {
   homeUsageKeys,
   useHomeUsageOverview,
   useInvalidateUsage,
-} from './queries'
+} from '../../stores/queries/usage'
 export { useUsageDashboard as useUsageDashboardController } from './useUsageDashboard'

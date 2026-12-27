@@ -3,7 +3,7 @@ import type { HomeInsightsResponse } from '@/types/generated/usage/HomeInsightsR
 import { SIcon } from '@/ui'
 import { getErrorMessage } from '@/utils/errorHandler'
 import { scheduleWhenIdle } from '@/utils/scheduling'
-import { useHomeInsights } from '../../queries'
+import { useHomeInsights } from '../../../../stores/queries/usage'
 import { useUsageT } from '../../translate'
 import { InsightsActivityHeatmap } from './InsightsActivityHeatmap'
 import { InsightsAgentTrend } from './InsightsAgentTrend'

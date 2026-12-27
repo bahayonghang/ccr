@@ -8,8 +8,8 @@ import {
   buildTopModelRankings,
   buildTopProjectRankings,
   shortenPath,
-} from '@/views/usage/usageOverviewInsights'
-import type { UsageTrendBucket } from '@/views/usage/usageDashboardPresentation'
+} from '@/utils/usage/usageOverviewInsights'
+import type { UsageTrendBucket } from '@/utils/usage/usageDashboardPresentation'
 import { makeArchiveDiagnostics } from '../helpers/usageFixtures'
 
 const translate = (

@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
 import { ChartPreparingState } from '@/features/claude/observer/ChartPreparingState'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 
 interface ChartErrorBoundaryProps {
   children: ReactNode

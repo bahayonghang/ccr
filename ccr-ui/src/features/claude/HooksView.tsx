@@ -15,7 +15,7 @@ import {
 import { tt } from '@/features/claude/locale'
 import type { HookMap } from '@/types'
 import { PageHeader, PageShell, SIcon, Spinner } from '@/ui'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 
 interface EditingTarget {
   event: string

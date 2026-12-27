@@ -1,7 +1,7 @@
 import { memo, useCallback } from 'react'
 import type { SourceBreakdown } from '@/types/usage'
-import { formatPercent } from '@/views/usage/usageSummaryCards'
-import { usageSourceFallbackLabel } from '@/views/usage/usageSources'
+import { formatPercent } from '@/utils/usage/usageSummaryCards'
+import { usageSourceFallbackLabel } from '@/utils/usage/usageSources'
 import { useUsageT } from '../translate'
 import '../styles/usage-source-summary-card.css'
 

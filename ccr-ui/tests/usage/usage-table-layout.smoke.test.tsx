@@ -10,7 +10,7 @@ import { UsageOverviewTab } from '@/features/usage/components/UsageOverviewTab'
 import { UsageModelsTab, UsageProjectsTab, UsageProvidersTab } from '@/features/usage/components/UsageTableTabs'
 import { UsageTokensTab } from '@/features/usage/components/UsageTokensTab'
 import type { UsageDashboardController } from '@/features/usage/useUsageDashboard'
-import { formatCost, formatTokens } from '@/views/usage/usageSummaryCards'
+import { formatCost, formatTokens } from '@/utils/usage/usageSummaryCards'
 import {
   makeModelStat,
   makeProjectStat,

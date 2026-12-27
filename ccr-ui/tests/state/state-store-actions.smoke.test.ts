@@ -16,18 +16,18 @@ import {
   MAX_SIDEBAR_WIDTH,
   MIN_SIDEBAR_WIDTH,
   useShellPreferencesStore,
-} from '@/shell/stores/shellPreferences'
+} from '@/stores/shellPreferences'
 import { shellGetPreferences, shellSetPreferences } from '@/api/runtime/environment'
 import { CUSTOM_PROVIDER_TEMPLATES_STORAGE_KEY } from '@/utils/providerTemplates'
-import { useUIStore } from '@/shell/stores/ui'
+import { useUIStore } from '@/stores/ui'
 import { useCommandsViewStore } from '@/features/commands/stores'
 import { useUsageViewStore } from '@/features/usage/stores'
 import {
   DEFAULT_USAGE_RANGE_PRESET,
   getLocalDateRangeWindow,
-} from '@/views/usage/dateWindow'
+} from '@/utils/usage/dateWindow'
 import { useConfigsViewStore } from '@/features/configs/stores'
-import { PROFILES_PIN_CAP, useProfilesQuickSwitchStore } from '@/features/profiles/stores'
+import { PROFILES_PIN_CAP, useProfilesQuickSwitchStore } from '@/stores/profiles'
 import { useProviderTemplatesStore } from '@/composables/useProviderTemplates'
 
 const mockShellGet = vi.mocked(shellGetPreferences)
@@ -59,7 +59,7 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe('ui store（shell/stores/ui.ts）', () => {
+describe('ui store（stores/ui.ts）', () => {
   const s = () => useUIStore.getState()
 
   it('showToast：初始空 → 追加一条默认 info toast 并返回自增 id', () => {
@@ -281,7 +281,7 @@ describe('configs 视图 store（features/configs/stores.ts）', () => {
   })
 })
 
-describe('profiles 快速切换 store（features/profiles/stores.ts）', () => {
+describe('profiles 快速切换 store（stores/profiles.ts）', () => {
   const s = () => useProfilesQuickSwitchStore.getState()
   const pinnedKey = 'ccr:profiles:pinned:claude'
   const recentKey = 'ccr:profiles:recent:claude'
@@ -406,7 +406,7 @@ describe('provider 模板 store（composables/useProviderTemplates.ts 内置 sto
   })
 })
 
-describe('shellPreferences store（shell/stores/shellPreferences.ts）', () => {
+describe('shellPreferences store（stores/shellPreferences.ts）', () => {
   const s = () => useShellPreferencesStore.getState()
 
   it('侧栏宽度常量与 clamp 边界', () => {

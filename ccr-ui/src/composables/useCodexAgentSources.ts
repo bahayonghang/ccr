@@ -14,7 +14,7 @@ import {
   codexKeys,
   fetchCodexAgentSourceCatalog,
   fetchCodexAgentSources,
-} from '@/features/codex/queries'
+} from '@/stores/queries/codex'
 import type { CodexAgentSourceRecord } from '@/types'
 
 // Codex agent source 管理的 React 迁移（08-22-state-logic-port 批次 5，

@@ -3,14 +3,14 @@
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { buildChartTheme, getTrendTickAmount, parseUtcDate } from '@/views/usage/usageChartOptions'
+import { buildChartTheme, getTrendTickAmount, parseUtcDate } from '@/utils/usage/usageChartOptions'
 import {
   buildDailyBarChartOptions,
   dailyBarSeriesKey,
   stabilizeDailyBarSeries,
   toDailyBarPoints,
-} from '@/views/usage/usageDailyBarChart'
-import { formatCost, formatTokens } from '@/views/usage/usageSummaryCards'
+} from '@/utils/usage/usageDailyBarChart'
+import { formatCost, formatTokens } from '@/utils/usage/usageSummaryCards'
 
 const TOKENS_TAB_PATH = fileURLToPath(
   new URL('../../src/features/usage/components/UsageTokensTab.tsx', import.meta.url),
@@ -19,7 +19,7 @@ const COST_TAB_PATH = fileURLToPath(
   new URL('../../src/features/usage/components/UsageCostTab.tsx', import.meta.url),
 )
 const FACTORY_PATH = fileURLToPath(
-  new URL('../../src/views/usage/usageDailyBarChart.ts', import.meta.url),
+  new URL('../../src/utils/usage/usageDailyBarChart.ts', import.meta.url),
 )
 
 describe('usage daily bar charts', () => {

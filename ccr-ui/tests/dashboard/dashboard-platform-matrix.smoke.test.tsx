@@ -6,7 +6,7 @@ import {
   buildDashboardPresentation,
   type DashboardPlatformSource,
   type DashboardPresentationInput,
-} from '@/views/dashboard/dashboardPresentation'
+} from '@/utils/dashboard/dashboardPresentation'
 import type { CliVersionEntry, SystemInfo } from '@/types'
 import type { HomeOverviewSeriesItem, HomeUsageOverviewResponse } from '@/types/usage'
 import { makeArchiveDiagnostics, makeSourceHealth } from '../helpers/usageFixtures'

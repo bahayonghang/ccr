@@ -1,18 +1,18 @@
 import { useCallback, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { getUsageDashboardV2 } from '@/api'
-import { usageKeys } from '@/features/usage/queries'
+import { usageKeys } from '@/stores/queries/usage'
 import type { UsageDashboardResponse } from '@/types/usage'
 import type {
   PlatformUsageId,
   PlatformUsageInsightLabels,
   PlatformUsageTone,
 } from '@/types/platformUsageInsight'
-import { getReportDateWindow } from '@/views/usage/dateWindow'
+import { getReportDateWindow } from '@/utils/usage/dateWindow'
 import {
   buildPlatformUsageInsight,
   buildPlatformUsageLabels,
-} from '@/views/platform-usage/platformUsagePresentation'
+} from '@/utils/platform-usage/platformUsagePresentation'
 
 export interface UsePlatformUsageInsightOptions {
   platform: PlatformUsageId

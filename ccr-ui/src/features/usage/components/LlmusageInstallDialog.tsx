@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { BaseModal, SIcon } from '@/ui'
 import { copyText } from '@/utils/clipboard'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import {
   llmusageInstallCheck,
   llmusageInstallDetect,

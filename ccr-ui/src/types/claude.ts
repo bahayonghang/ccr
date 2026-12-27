@@ -150,7 +150,6 @@ export type { ClaudeAuthAccountItem } from './generated/claude_auth/ClaudeAuthAc
 export type { ClaudeAuthCurrentInfo } from './generated/claude_auth/ClaudeAuthCurrentInfo'
 export type { ClaudeAuthListResponse } from './generated/claude_auth/ClaudeAuthListResponse'
 export type { ClaudeAuthCurrentResponse } from './generated/claude_auth/ClaudeAuthCurrentResponse'
-export type { ClaudeAuthSaveRequest } from '@/api/generated/claudeAuth'
 
 export type BuiltinPrompt = import('./generated/builtin_prompts/BuiltinPromptDto').BuiltinPromptDto
 

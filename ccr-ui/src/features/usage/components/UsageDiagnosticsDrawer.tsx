@@ -1,5 +1,5 @@
 import { BaseModal } from '@/ui'
-import type { UsageOpsCockpitPresentation } from '@/views/usage/usageOpsCockpit'
+import type { UsageOpsCockpitPresentation } from '@/utils/usage/usageOpsCockpit'
 import { useUsageT } from '../translate'
 import '../styles/usage-diagnostics-drawer.css'
 

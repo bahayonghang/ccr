@@ -7,7 +7,7 @@ import {
 } from '@/api'
 import { getErrorMessage } from '@/types/api'
 import type { AccountInfo, BuiltinProvider, CheckinProvider } from '@/types/checkin'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { BaseModal, SIcon, buttonClass } from '@/ui'
 import type { TranslateFunction } from '@/utils/tf'
 import { sessionToCookiesJson } from '../lib/accountCookies'

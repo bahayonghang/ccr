@@ -9,7 +9,7 @@ import { surfaceNotify } from '@/configs/surfaceNotify'
 import type { GrokActivationDto, GrokProfileActionResponse, GrokProfileDto } from '@/types'
 import { getErrorMessage } from '@/types/api'
 import { downloadTextFile } from '@/utils/download'
-import { fetchGrokEnvironment, grokKeys } from '../queries'
+import { fetchGrokEnvironment, grokKeys } from '../../../stores/queries/grok'
 import { t } from '../locale'
 
 export function readProfilesSnapshot(list: Awaited<ReturnType<typeof grokApi.listGrokProfiles>> | undefined) {

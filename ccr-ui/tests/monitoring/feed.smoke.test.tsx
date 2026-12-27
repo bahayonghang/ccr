@@ -23,7 +23,7 @@ vi.mock('@/api', () => ({
 }))
 vi.mock('@/utils/tauriRuntime', () => ({ isTauriRuntime: () => true }))
 vi.mock('@tauri-apps/api/event', () => ({ listen: bridge.listen }))
-vi.mock('@/utils/logger', () => ({ logger: { getHistory: () => [], subscribe: () => vi.fn() } }))
+vi.mock('@/logger', () => ({ logger: { getHistory: () => [], subscribe: () => vi.fn() } }))
 
 function entry(id: string, ms = 0): MonitoringEntry {
   return normalizeMonitoringEntry({ id, message: id, timestamp: new Date(ms).toISOString() })!

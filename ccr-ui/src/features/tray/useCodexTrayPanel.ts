@@ -9,7 +9,7 @@ import {
 } from '@/api/runtime/environment'
 import type { CodexTraySnapshot } from '@/types'
 import { getErrorMessage } from '@/utils/errorHandler'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { getCurrentWindowSafe } from '@/utils/tauriWindow'
 import { shouldPersistTrayPanelManualPosition, traySnapshotKey } from './tray-format'
 

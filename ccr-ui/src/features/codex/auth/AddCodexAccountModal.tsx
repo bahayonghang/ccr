@@ -11,7 +11,7 @@ import { BaseModal, SIcon, buttonClass } from '@/ui'
 import type { CodexAuthMutationResponse, CodexModelProviderRecord } from '@/types'
 import type { ProviderTemplateSelection } from '@/types/providerTemplates'
 import { extractErrorMessage } from '@/utils/errorHandler'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { mapTemplateToCodexApiAccountPatch } from '@/utils/providerTemplates'
 import {
   canCustomizeAccountName,

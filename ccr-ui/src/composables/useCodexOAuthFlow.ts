@@ -11,10 +11,10 @@ import {
 import type { CodexAuthMutationResponse } from '@/types'
 import { createTf, type TranslateFunction } from '@/utils/tf'
 // 过渡期接线（批次 4）：Pinia 已删，Zustand 单例经 getState() 提供同名 API。
-import { useUIStore } from '@/shell/stores/ui'
+import { useUIStore } from '@/stores/ui'
 import { extractErrorMessage } from '@/utils/errorHandler'
 import { isTauriRuntime } from '@/utils/tauriRuntime'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 
 type UnlistenFn = () => void | Promise<void>
 

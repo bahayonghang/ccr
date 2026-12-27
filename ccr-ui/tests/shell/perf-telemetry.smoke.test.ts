@@ -8,7 +8,7 @@ const runtimeMocks = vi.hoisted(() => ({
   isTauriRuntime: vi.fn(() => false),
 }))
 
-vi.mock('@/utils/logger', () => ({
+vi.mock('@/logger', () => ({
   logger: loggerMocks,
 }))
 

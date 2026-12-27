@@ -12,7 +12,7 @@ import { surfaceNotify } from '@/configs/surfaceNotify'
 import type { CodexAuthMutationResponse } from '@/types'
 import { extractErrorMessage } from '@/utils/errorHandler'
 import { isTauriRuntime } from '@/utils/tauriRuntime'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { createTf, type TranslateFunction } from '@/utils/tf'
 
 type UnlistenFn = () => void | Promise<void>

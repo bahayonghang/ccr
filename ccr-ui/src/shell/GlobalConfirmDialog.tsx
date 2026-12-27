@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect } from 'react'
 import { ErrorBoundary } from '@/shell/ErrorBoundary'
-import { type ActiveConfirmDialog, useUIStore } from '@/shell/stores/ui'
+import { type ActiveConfirmDialog, useUIStore } from '@/stores/ui'
 
 const LazyConfirmModal = lazy(() =>
   import('@/ui/confirm-modal').then((mod) => ({ default: mod.ConfirmModal })),

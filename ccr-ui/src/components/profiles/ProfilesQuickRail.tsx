@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { ProfilesQuickSwitch } from '@/composables/useProfilesQuickSwitch'
-import { PROFILES_PIN_CAP } from '@/features/profiles/stores'
+import { PROFILES_PIN_CAP } from '@/stores/profiles'
 import { useShellT } from '@/shell/i18n'
 import { SIcon } from '@/ui'
 import './profiles-shared.css'

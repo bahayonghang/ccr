@@ -10,7 +10,7 @@ import type {
   CheckinRecordsResponse,
   TodayCheckinStats,
 } from '@/types/checkin'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { SIcon } from '@/ui'
 import { getSkipReasonText, getStatusText } from '../lib/checkinFormat'
 import { checkinNotify } from '../lib/checkinNotify'

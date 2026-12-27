@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { installStartupErrorHandlers, renderFatalStartup } from '@/utils/startupRecovery'
 
 describe('startup recovery smoke', () => {

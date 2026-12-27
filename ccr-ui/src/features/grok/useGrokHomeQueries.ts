@@ -9,7 +9,7 @@ import {
   fetchGrokVersion,
   grokKeys,
   type GrokOverviewLoadResult,
-} from './queries'
+} from '../../stores/queries/grok'
 
 export function useGrokHomeQueries() {
   const environmentQuery = useQuery({

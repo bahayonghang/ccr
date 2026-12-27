@@ -31,7 +31,7 @@ const entries = selfCheck
     ]
   : walk(path.join(root, 'src'))
 
-// dpdm 4.x：parseDependencyTree 返回 DependencyTree（Record<string, Dependency[]>），
+// parseDependencyTree 返回 DependencyTree（Record<string, Dependency[]>），
 // 循环清单需用 parseCircular(tree, skipDynamicImports) 计算（skipDynamicImports=true 跳过动态导入边，
 // 等价 CLI 的 --skip-dynamic-imports circular 语义）。
 const tree = await parseDependencyTree(entries, {

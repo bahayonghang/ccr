@@ -5,16 +5,7 @@ import { describe, expect, it } from 'vitest'
 // 批次 1 验证用例（08-22-design-system design.md §1 两层结构 + implement.md 批次 1）：
 // 「切换 data-theme 后工具类生效的颜色随之变化」。
 //
-// jsdom 的 getComputedStyle 不解析普通属性内的 var() 链，但会：
-//   - 按 data-* 属性轴解析 :root 上的自定义属性字面量；
-//   - 返回工具类属性的原始声明（可断言其引用运行时变量而非内联字面量）。
-// 因此本测试分两段验证，合起来构成完整链条：
-//   1) 第 2 层工具类规则引用第 1 层变量（非字面量）—— `.bg-bg-surface` 的
-//      background-color 必须形如 rgb(var(--color-bg-surface-rgb))。
-//   2) 第 1 层变量随 data-theme 切换变化—— :root 计算样式中的
-//      --color-bg-surface-rgb 在 light/dark 下取值不同，且各自等于
-//      tokens.css 中对应选择器的字面量锚点（防漂移）。
-// 再由测试内 var() 替换算出每个主题下的实际色值并断言二者不同。
+// 同时检查根变量和元素的实际计算色，防止工具类绕开运行时主题。
 
 const TOKENS_PATH = 'src/styles/tokens.css'
 const CORE_PATH = 'src/styles/core.css'
@@ -65,7 +56,7 @@ describe('theme-switch（批次 1 两层结构）', () => {
     // --- 注入 tokens.css + 由 @theme inline 映射产出的工具类规则 ---
     // Tailwind v4 对 --color-bg-surface: rgb(var(--color-bg-surface-rgb)) 的 bg-* 工具类
     // 内联结果为 background-color: rgb(var(--color-bg-surface-rgb))（不产生新 :root 变量）。
-    injectStyle(`${tokensCss}
+    const style = injectStyle(`${tokensCss}
 .bg-bg-surface { background-color: rgb(var(--color-bg-surface-rgb)); }
 `)
 
@@ -77,36 +68,26 @@ describe('theme-switch（批次 1 两层结构）', () => {
 
     const element = document.querySelector('[data-testid="surface-el"]')
     expect(element).not.toBeNull()
-    const elementStyle = window.getComputedStyle(element as HTMLElement)
-
-    // 工具类引用第 1 层变量而非内联字面量（jsdom 返回原始声明）。
-    expect(elementStyle.backgroundColor).toBe('rgb(var(--color-bg-surface-rgb))')
-
     const readSurfaceRgb = (): string =>
       trim(window.getComputedStyle(document.documentElement).getPropertyValue('--color-bg-surface-rgb'))
+    const color = () => window.getComputedStyle(element as HTMLElement).backgroundColor
 
-    // 默认 light（neutral flavor）
-    expect(readSurfaceRgb()).toBe(lightRgb)
+    try {
+      expect(readSurfaceRgb()).toBe(lightRgb)
+      expect(color()).toBe('rgb(255, 255, 255)')
 
-    // 切换 data-theme → dark
-    document.documentElement.setAttribute('data-theme', 'dark')
-    expect(readSurfaceRgb()).toBe(darkRgb)
+      document.documentElement.setAttribute('data-theme', 'dark')
+      expect(readSurfaceRgb()).toBe(darkRgb)
+      expect(color()).toBe('rgb(29, 41, 44)')
 
-    // 切换 data-flavor → clay（独立于 theme 轴）
-    document.documentElement.setAttribute('data-theme', 'light')
-    document.documentElement.setAttribute('data-flavor', 'clay')
-    expect(readSurfaceRgb()).toBe(clayRgb)
-
-    // var() 替换后：各主题下工具类实际色值互不相同（完整链条成立）
-    const resolve = (rgbTriplet: string | null): string =>
-      rgbTriplet === null ? '' : `rgb(${rgbTriplet})`
-
-    const colors = new Set(
-      [lightRgb, darkRgb, clayRgb].map((triplet) => resolve(triplet)),
-    )
-    expect(colors.size).toBe(3)
-
-    document.documentElement.removeAttribute('data-theme')
-    document.documentElement.removeAttribute('data-flavor')
+      document.documentElement.setAttribute('data-theme', 'light')
+      document.documentElement.setAttribute('data-flavor', 'clay')
+      expect(readSurfaceRgb()).toBe(clayRgb)
+      expect(color()).toBe('rgb(254, 252, 255)')
+    } finally {
+      document.documentElement.removeAttribute('data-theme')
+      document.documentElement.removeAttribute('data-flavor')
+      style.remove()
+    }
   })
 })

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { getMonitoringFeed, getRecentEvents } from '@/api'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { isTauriRuntime } from '@/utils/tauriRuntime'
 
 export interface DashboardSignalEntry {

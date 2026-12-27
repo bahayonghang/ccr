@@ -31,7 +31,7 @@ const startInjection = async (page) => {
       if (!window.__perfLogRunning) return
       const seq = window.__perfLogSeq++
       // 应用自身 logger 模块；import 幂等（模块缓存），首次成功后为同步调用
-      void import('/src/utils/logger.ts').then((mod) => {
+      void import('/src/logger.ts').then((mod) => {
         mod.logger.info(`perf-scenario3-stream-${seq}`, {
           seq,
           payload: 'log-stream-synthetic-entry',
@@ -95,7 +95,7 @@ const main = async () => {
   const results = []
 
   // CDP 会话用于采样前强制 GC（见 sampleOnce 注释）
-  let cdpSession = null
+  let cdpSession
   try {
     cdpSession = await page.context().newCDPSession(page)
     await cdpSession.send('HeapProfiler.enable')

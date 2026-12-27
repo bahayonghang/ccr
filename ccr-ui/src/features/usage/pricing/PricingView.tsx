@@ -3,7 +3,7 @@ import { useForm } from 'react-hook-form'
 import { getPricingList, removePricing, resetPricing, setPricing } from '@/api'
 import { PageHeader, PageShell, buttonClass } from '@/ui'
 import type { ModelPricing, SetPricingRequest } from '@/types'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { hydrateUsageLocale, useUsageT } from '../translate'
 import '../styles/pricing-view.css'
 

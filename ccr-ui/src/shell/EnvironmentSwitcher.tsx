@@ -7,7 +7,7 @@ import {
   type EnvironmentInfo,
 } from '@/api/runtime/environment'
 import { useShellT } from '@/shell/i18n'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { SIcon } from '@/ui/s-icon'
 
 const envIcon = (envType: string): string => {

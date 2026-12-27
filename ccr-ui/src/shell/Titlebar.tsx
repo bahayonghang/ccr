@@ -2,8 +2,8 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { APP_ENGINE, APP_NAME, APP_OWNER, APP_TAGLINE, APP_VERSION } from '@/config/appMeta'
 import { ErrorBoundary } from '@/shell/ErrorBoundary'
 import { useShellT } from '@/shell/i18n'
-import { useShellPreferencesStore } from '@/shell/stores/shellPreferences'
-import { logger } from '@/utils/logger'
+import { useShellPreferencesStore } from '@/stores/shellPreferences'
+import { logger } from '@/logger'
 import { getCurrentWindowSafe } from '@/utils/tauriWindow'
 
 const LazyBaseModal = lazy(() =>

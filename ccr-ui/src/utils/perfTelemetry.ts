@@ -1,4 +1,4 @@
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { getErrorMessage } from '@/utils/errorHandler'
 import { isTauriRuntime } from '@/utils/tauriRuntime'
 

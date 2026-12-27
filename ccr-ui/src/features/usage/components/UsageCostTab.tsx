@@ -1,12 +1,12 @@
 import { useMemo, useRef } from 'react'
-import { buildChartTheme, getTrendTickAmount } from '@/views/usage/usageChartOptions'
+import { buildChartTheme, getTrendTickAmount } from '@/utils/usage/usageChartOptions'
 import {
   buildDailyBarChartOptions,
   stabilizeDailyBarSeries,
   toDailyBarPoints,
   type DailyBarSeries,
-} from '@/views/usage/usageDailyBarChart'
-import { usageSourceFallbackLabel } from '@/views/usage/usageSources'
+} from '@/utils/usage/usageDailyBarChart'
+import { usageSourceFallbackLabel } from '@/utils/usage/usageSources'
 import { ApexChart } from '../charts/ApexChart'
 import { useUsageDashboardContext } from '../UsageDashboardContext'
 import { useUsageT } from '../translate'

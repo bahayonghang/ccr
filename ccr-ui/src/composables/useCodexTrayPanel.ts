@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { codexKeys } from '@/features/codex/queries'
+import { codexKeys } from '@/stores/queries/codex'
 import { getErrorMessage } from '@/utils/errorHandler'
 import { getCodexTraySnapshot, switchCodexAuth } from '@/api'
 import {
@@ -10,7 +10,7 @@ import {
   shellShowMainWindow,
 } from '@/api/runtime/environment'
 import type { CodexTraySnapshot } from '@/types'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { getCurrentWindowSafe } from '@/utils/tauriWindow'
 
 // Codex 托盘面板的 React 迁移（08-22-state-logic-port 批次 5b-ii）。

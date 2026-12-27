@@ -282,7 +282,7 @@ describe('profile editor shell', () => {
     const sentinel = randomUUID()
     const logs: unknown[] = []
     const spy = (method: 'log' | 'info' | 'warn' | 'error' | 'debug') =>
-      vi.spyOn(console, method).mockImplementation((...args) => {
+      vi.spyOn(console, method).mockImplementation((...args: unknown[]) => {
         logs.push(...args)
       })
     const spies = [spy('log'), spy('info'), spy('warn'), spy('error'), spy('debug')]

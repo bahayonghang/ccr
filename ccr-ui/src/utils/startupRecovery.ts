@@ -1,4 +1,4 @@
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { showCurrentWindowIfTauri } from '@/utils/tauriWindow'
 
 const STARTUP_ERROR_TYPES = ['error', 'unhandledrejection'] as const

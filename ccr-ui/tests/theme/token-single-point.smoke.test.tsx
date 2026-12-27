@@ -7,8 +7,6 @@ import { describe, expect, it } from 'vitest'
 // （被 3 个以上域消费的第 1 层变量），分两段证明：
 //   1) 源码层：三个不同域的样式文件各自存在消费该变量的规则（真实消费，非摆设）；
 //   2) 运行层：改根上的变量值后，三个域的元素继承的计算值同时变化。
-// jsdom 不做 var() 链替换（theme-switch 同一结论），故运行层断言继承的
-// 自定义属性本身；工具类规则引用运行时变量由 theme-switch 用例覆盖。
 
 const CONSUMERS: { domain: string; file: string; pattern: RegExp }[] = [
   {
@@ -44,9 +42,6 @@ describe('token 单点生效（08-22-design-system 批次 8 / AC11）', () => {
   })
 
   it('改一处第 1 层变量，根计算值翻转且多域声明仍路由同一变量（运行层）', () => {
-    // jsdom 不向子元素级联自定义属性（theme-switch 同一结论），运行层断言取
-    // 「根上变量计算值随单点改动翻转」+「各域元素的命中声明都路由该变量」，
-    // 两者合起来即「改一处 → 全部消费点取值变化」的可执行证据。
     const style = document.createElement('style')
     style.textContent = `:root { --color-bg-surface-rgb: 251 252 253; --color-bg-surface: rgb(var(--color-bg-surface-rgb)); }
 .codex-surface, .checkin-surface, .shared-surface { background: var(--color-bg-surface); }`
@@ -63,25 +58,15 @@ describe('token 单点生效（08-22-design-system 批次 8 / AC11）', () => {
     const readRoot = (name: string): string =>
       window.getComputedStyle(document.documentElement).getPropertyValue(name).trim()
 
+    const surfaces = container.querySelectorAll('[data-domain]')
+    const colors = () => Array.from(surfaces, (element) => window.getComputedStyle(element).backgroundColor)
     try {
-      // 三个域元素的命中声明全部路由同一 token（jsdom 返回原始声明）。
-      const declarations = Array.from(container.querySelectorAll('[data-domain]')).map(
-        (element) => window.getComputedStyle(element).background,
-      )
-      expect(declarations).toEqual([
-        'var(--color-bg-surface)',
-        'var(--color-bg-surface)',
-        'var(--color-bg-surface)',
-      ])
-
       expect(readRoot('--color-bg-surface-rgb')).toBe('251 252 253')
+      expect(colors()).toEqual(Array(3).fill('rgb(251, 252, 253)'))
 
-      // 单点改动：根上的第 1 层变量换值。
       document.documentElement.style.setProperty('--color-bg-surface-rgb', '9 30 22')
-
       expect(readRoot('--color-bg-surface-rgb')).toBe('9 30 22')
-      // 映射变量仍以 var() 引用第 1 层（未内联死值），三个域随之重解析。
-      expect(readRoot('--color-bg-surface')).toBe('rgb(var(--color-bg-surface-rgb))')
+      expect(colors()).toEqual(Array(3).fill('rgb(9, 30, 22)'))
     } finally {
       document.documentElement.style.removeProperty('--color-bg-surface-rgb')
       style.remove()

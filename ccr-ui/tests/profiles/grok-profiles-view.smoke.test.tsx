@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 import { createMemoryRouter, RouterProvider } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { grokProfileFixtures } from '../fixtures/profiles'
-import { useProfilesQuickSwitchStore } from '@/features/profiles/stores'
+import { useProfilesQuickSwitchStore } from '@/stores/profiles'
 
 const notify = vi.hoisted(() => ({
   confirm: vi.fn(async () => true),

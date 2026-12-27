@@ -2,8 +2,8 @@ import { useEffect } from 'react'
 import { useNavigate } from 'react-router'
 import { useTauriEventBridge } from '@/shell/eventBridge'
 import { hydrateShellLocale } from '@/shell/i18n'
-import { useShellPreferencesStore } from '@/shell/stores/shellPreferences'
-import { logger } from '@/utils/logger'
+import { useShellPreferencesStore } from '@/stores/shellPreferences'
+import { logger } from '@/logger'
 import {
   CODEX_TRAY_PANEL_WINDOW_LABEL,
   getCurrentWindowSafe,

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest'
-import { buildPlatformUsageSpec } from '@/views/platform-usage/platformUsageSpecs'
+import { buildPlatformUsageSpec } from '@/utils/platform-usage/platformUsageSpecs'
 import {
   buildPlatformUsageInsight,
   hasPlatformUsageData,
-} from '@/views/platform-usage/platformUsagePresentation'
+} from '@/utils/platform-usage/platformUsagePresentation'
 import type { PlatformUsageDashboardData } from '@/types/platformUsageInsight'
 import { makeModelStat } from '../helpers/usageFixtures'
 

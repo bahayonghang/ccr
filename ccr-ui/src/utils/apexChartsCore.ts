@@ -1,6 +1,6 @@
 // ApexCharts 按需装配入口：只注册本仓库实际用到的图表类型与特性。
 //
-// 默认的 `react-apexcharts` 会拉入完整 apexcharts（全部 17 种图表 + 全部特性）。
+// 默认的 `react-apexcharts` 会拉入 apexcharts 的标准图表与特性包。
 // 这里改用官方模块化入口 `react-apexcharts/core` + `apexcharts/<type>` 子路径：
 // 各 type 子模块共享同一个 `apexcharts/core`，只把用到的绘制器挂上去。
 //

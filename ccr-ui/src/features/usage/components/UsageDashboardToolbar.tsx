@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { Link } from 'react-router'
 import { PillToggleGroup, SIcon } from '@/ui'
-import type { UsageRangePreset } from '@/views/usage/dateWindow'
-import type { DashboardMetaItem } from '@/views/usage/usageOverviewInsights'
-import { USAGE_SOURCE_DEFINITIONS } from '@/views/usage/usageSources'
+import type { UsageRangePreset } from '@/utils/usage/dateWindow'
+import type { DashboardMetaItem } from '@/utils/usage/usageOverviewInsights'
+import { USAGE_SOURCE_DEFINITIONS } from '@/utils/usage/usageSources'
 import { useUsageT } from '../translate'
 import '../styles/usage-dashboard-toolbar.css'
 

@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { UsageSummary } from '@/types/usage'
-import type { UsageTrendBucket } from '@/views/usage/usageDashboardPresentation'
+import type { UsageTrendBucket } from '@/utils/usage/usageDashboardPresentation'
 import {
   buildMetricStats,
   buildSummarySparklinePoints,
   buildUsageSummaryCards,
   formatCost,
   formatTokens,
-} from '@/views/usage/usageSummaryCards'
+} from '@/utils/usage/usageSummaryCards'
 
 const buildBucket = (
   startDate: string,

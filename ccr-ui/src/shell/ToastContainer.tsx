@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'motion/react'
-import { useUIStore, type Toast } from '@/shell/stores/ui'
+import { useUIStore, type Toast } from '@/stores/ui'
 import { SIcon } from '@/ui/s-icon'
 
 const TOAST_ICON: Record<Toast['type'], string> = {

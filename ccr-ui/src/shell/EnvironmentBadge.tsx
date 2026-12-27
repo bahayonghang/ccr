@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { isTauriEnvironment, TauriRuntimeApi } from '@/api/runtime/environment'
 import { useShellT } from '@/shell/i18n'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { SIcon } from '@/ui/s-icon'
 
 export function EnvironmentBadge() {

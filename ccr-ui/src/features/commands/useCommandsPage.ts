@@ -12,7 +12,7 @@ import type { FavoriteCommandDto as FavoriteCommand } from '@/types/generated/ui
 import { normalizeCliClient, type CliClient } from '@/types/router'
 import { createAnsiRenderer } from '@/utils/ansiRenderer'
 import { copyText } from '@/utils/clipboard'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { getRuntimeUnavailableCopy } from '@/utils/runtimeState'
 import { isTauriRuntime } from '@/utils/tauriRuntime'
 import {

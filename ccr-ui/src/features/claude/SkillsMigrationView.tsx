@@ -4,7 +4,7 @@ import { detectSkillportApp, isTauriEnvironment, openSkillportApp, type Skillpor
 import skillportBadgeUrl from '@/assets/skillport-badge.svg'
 import { tt } from '@/features/claude/locale'
 import { PageHeader, PageShell, buttonClass } from '@/ui'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 
 const SKILLPORT_REPO = 'https://github.com/bahayonghang/skills-manage-windows'
 

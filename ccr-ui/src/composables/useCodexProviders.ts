@@ -2,7 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { codexDeleteModelProvider, codexListModelProviders, codexSaveModelProvider } from '@/api'
-import { codexKeys } from '@/features/codex/queries'
+import { codexKeys } from '@/stores/queries/codex'
 import type { CodexModelProviderRecord } from '@/types'
 import type {
   ProviderTemplateDraftContext,
@@ -10,7 +10,7 @@ import type {
 } from '@/types/providerTemplates'
 import { createTf, type TranslateFunction } from '@/utils/tf'
 // 过渡期接线（批次 4）：Pinia 已删，Zustand 单例经 getState() 提供同名 API。
-import { useUIStore } from '@/shell/stores/ui'
+import { useUIStore } from '@/stores/ui'
 import { extractErrorMessage } from '@/utils/errorHandler'
 import { mapTemplateToCodexProviderPatch } from '@/utils/providerTemplates'
 

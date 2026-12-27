@@ -1,7 +1,7 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PROFILES_PIN_CAP, useProfilesQuickSwitch } from '@/composables/useProfilesQuickSwitch'
-import { useProfilesQuickSwitchStore } from '@/features/profiles/stores'
+import { useProfilesQuickSwitchStore } from '@/stores/profiles'
 
 const PINNED_KEY = 'ccr:profiles:pinned:claude'
 const RECENT_KEY = 'ccr:profiles:recent:claude'

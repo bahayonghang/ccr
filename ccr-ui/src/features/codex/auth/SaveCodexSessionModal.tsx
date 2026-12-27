@@ -5,7 +5,7 @@ import { surfaceNotify } from '@/configs/surfaceNotify'
 import { BaseModal, SIcon, buttonClass } from '@/ui'
 import type { CodexAuthCurrentInfo } from '@/types'
 import { extractErrorMessage } from '@/utils/errorHandler'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { fieldInputClass } from '../ui-classes'
 import { useCodexLocale } from '../useCodexLocale'
 

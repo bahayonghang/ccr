@@ -8,7 +8,7 @@ import {
   saveClaudeAuth,
   switchClaudeAuth,
 } from '@/api'
-import { claudeAuthOff, claudeProfileOff, listClaudeProfiles } from '@/api/domains/claude'
+import { claudeAuthOff, claudeProfileOff, listClaudeProfiles, type ClaudeAuthSaveRequest } from '@/api/domains/claude'
 import { surfaceNotify } from '@/configs/surfaceNotify'
 import {
   AuthAccountsPanel,
@@ -30,12 +30,11 @@ import { t, tt } from '@/features/claude/locale'
 import type {
   ClaudeAuthAccountItem,
   ClaudeAuthCurrentInfo,
-  ClaudeAuthSaveRequest,
   ClaudeLoginState,
   ClaudeRuntimeSummary,
 } from '@/types'
 import { BaseModal, PageHeader, PageShell } from '@/ui'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 
 interface SaveForm {
   name: string

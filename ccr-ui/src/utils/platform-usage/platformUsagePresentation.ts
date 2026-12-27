@@ -12,7 +12,7 @@ import type {
   PlatformUsageRankRow,
   PlatformUsageTone,
 } from '@/types/platformUsageInsight'
-import { formatCost, formatTokens } from '@/views/usage/usageSummaryCards'
+import { formatCost, formatTokens } from '@/utils/usage/usageSummaryCards'
 
 export const defaultPlatformUsageLabels: PlatformUsageInsightLabels = {
   costCard: 'Window cost',

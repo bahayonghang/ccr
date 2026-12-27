@@ -2,7 +2,7 @@ import { fireEvent, render } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProfilesQuickRail } from '@/components/profiles'
 import { useProfilesQuickSwitch } from '@/composables/useProfilesQuickSwitch'
-import { useProfilesQuickSwitchStore } from '@/features/profiles/stores'
+import { useProfilesQuickSwitchStore } from '@/stores/profiles'
 
 const profiles = [
   { name: 'alpha', enabled: true, description: 'Alpha relay' },

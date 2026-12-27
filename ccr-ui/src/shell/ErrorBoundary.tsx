@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 
 interface ErrorBoundaryProps {
   children: ReactNode

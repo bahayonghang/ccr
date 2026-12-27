@@ -5,7 +5,8 @@ import { createThrottledResize } from '@/utils/chartResize'
 
 const ReactApexChart = lazy(() => import('@/utils/apexChartsCore'))
 
-export type UsageApexChartType = NonNullable<ApexOptions['chart']>['type']
+// 仅接收 apexChartsCore 已注册、React 包装器支持的图表类型。
+export type UsageApexChartType = 'area' | 'line' | 'bar' | 'donut' | 'heatmap'
 
 export interface UsageApexChartProps {
   type: UsageApexChartType

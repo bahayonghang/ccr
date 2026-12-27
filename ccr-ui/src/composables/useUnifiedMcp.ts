@@ -26,7 +26,7 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { useCallback, useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 // 过渡期接线（批次 4）：Pinia 已删，Zustand 单例经 getState() 提供同名 API。
-import { useUIStore } from '@/shell/stores/ui'
+import { useUIStore } from '@/stores/ui'
 import {
   listUnifiedMcp,
   addUnifiedMcp,
@@ -34,8 +34,8 @@ import {
   deleteUnifiedMcp,
   toggleUnifiedMcp,
 } from '@/api'
-import { mcpKeys } from '@/features/mcp/queries'
-import { logger } from '@/utils/logger'
+import { mcpKeys } from '@/stores/queries/mcp'
+import { logger } from '@/logger'
 import type {
   UnifiedMcpServer,
   UnifiedMcpRequest,

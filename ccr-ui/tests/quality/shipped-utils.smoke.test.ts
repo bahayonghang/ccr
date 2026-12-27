@@ -86,7 +86,7 @@ describe('codexHelpers', () => {
     handleCardHover(el, true)
     expect(el.style.transform).toBe('translateY(-0.25rem)')
     handleCardHover(el, false)
-    expect(el.style.transform).toBe('translateY(0)')
+    expect(el.style.transform).toMatch(/^translateY\(0(?:px)?\)$/)
   })
 })
 

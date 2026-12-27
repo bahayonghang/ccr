@@ -14,8 +14,8 @@ vi.mock('@/utils/scheduling', () => ({
   },
 }))
 
-vi.mock('@/features/usage/queries', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/features/usage/queries')>()
+vi.mock('@/stores/queries/usage', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/stores/queries/usage')>()
   return { ...actual, useHomeInsights }
 })
 

@@ -1,5 +1,5 @@
 import { Link } from 'react-router'
-import type { DashboardSessionIndexState } from '@/views/dashboard/dashboardPresentation'
+import type { DashboardSessionIndexState } from '@/utils/dashboard/dashboardPresentation'
 import { DashboardCostMetric, type UsageStackPlatform } from './DashboardCostMetric'
 
 export function UsageMetricCell(props: { label: string; value: string; hero?: boolean; loading: boolean }) {

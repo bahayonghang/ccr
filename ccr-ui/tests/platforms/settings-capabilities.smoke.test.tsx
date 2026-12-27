@@ -31,7 +31,7 @@ import { CodexSettingsView } from '@/features/codex/CodexSettingsView'
 import { ClaudeSettingsView } from '@/features/claude/ClaudeSettingsView'
 import { OpenCodeSettingsView } from '@/features/opencode/OpenCodeSettingsView'
 import { ToastContainer } from '@/shell/ToastContainer'
-import { useUIStore } from '@/shell/stores/ui'
+import { useUIStore } from '@/stores/ui'
 import zhCN from '@/i18n/locales/zh-CN'
 import type { GrokSettingsCommandResponse } from '@/types/grok'
 

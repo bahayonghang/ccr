@@ -1,6 +1,6 @@
 import { useCallback } from 'react'
 import { SIcon } from '@/ui'
-import type { UsageOpsAction, UsageOpsCockpitPresentation } from '@/views/usage/usageOpsCockpit'
+import type { UsageOpsAction, UsageOpsCockpitPresentation } from '@/utils/usage/usageOpsCockpit'
 import '../styles/usage-stale-banner.css'
 
 interface UsageStaleBannerProps {

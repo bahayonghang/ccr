@@ -3,7 +3,7 @@ import { capturedReportClock, reportNow } from '@/utils/reportClock'
 import {
   getLocalDateRangeWindow, getReportDateRangeWindow, getReportDateWindow,
   getUsageRangePresetImportDays, getUsageRangePresetSpanDays,
-} from '@/views/usage/dateWindow'
+} from '@/utils/usage/dateWindow'
 import { homeDateWindow } from '@/features/usage/dashboard/DashboardCostMetric'
 import { useUsageViewStore } from '@/features/usage/stores'
 

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react'
 import { addBuiltinProvider as apiAddBuiltinProvider, queryCheckinBalance } from '@/api'
 import { getErrorMessage } from '@/types/api'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import type { BalanceSnapshot } from '@/types/checkin'
 import { filterAvailableBuiltinProviders } from '../lib/builtinProviderLookup'
 import { runPerKeySequential, shouldSkipBalanceRefresh } from '../lib/balanceRefreshQueue'

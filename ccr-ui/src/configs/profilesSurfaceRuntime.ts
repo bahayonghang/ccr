@@ -3,4 +3,4 @@ export { useProfilesQuickSwitch } from '@/composables/useProfilesQuickSwitch'
 export {
   useProfilesViewStore,
   type ProfilesSurfaceViewMode,
-} from '@/features/profiles/stores'
+} from '@/stores/profiles'

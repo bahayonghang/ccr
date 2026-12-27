@@ -291,7 +291,26 @@ describe('worst remaining views', () => {
       grok.result.current.handleAdd()
       grok.result.current.handleEdit(grok.result.current.profiles[0].name)
       grok.result.current.closeForm()
-      grok.result.current.handleExport()
     })
+    // 在浏览器下载边界捕获真实 Blob，不依赖 Vitest 读取 jsdom 的私有字节字段。
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:profiles')
+    const revoke = vi.spyOn(URL, 'revokeObjectURL')
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe('grok-profiles-summary.json')
+      expect(this.href).toBe('blob:profiles')
+    })
+    try {
+      act(() => grok.result.current.handleExport())
+      expect(click).toHaveBeenCalledOnce()
+      expect(revoke).toHaveBeenCalledWith('blob:profiles')
+      const blob = create.mock.calls[0][0]
+      if (!(blob instanceof Blob)) throw new Error('Expected a profile summary Blob')
+      expect(blob.type).toBe('application/json;charset=utf-8')
+      expect(JSON.parse(await blob.text())).toMatchObject({ current_profile: 'p1' })
+    } finally {
+      click.mockRestore()
+      revoke.mockRestore()
+      create.mockRestore()
+    }
   })
 })

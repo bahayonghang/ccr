@@ -16,9 +16,9 @@ import {
   toggleAgent as apiToggleAgent,
 } from '@/api'
 import { genericPlatformDescriptors } from '@/config/platformDescriptors'
-import { agentsKeys } from '@/features/agents/queries'
+import { agentsKeys } from '@/stores/queries/agents'
 import { getErrorMessage } from '@/utils/errorHandler'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import type { Agent, AgentRequest } from '@/types'
 
 // agents 域 hook 的 React 迁移（08-22-state-logic-port 批次 5，服务端数据 → Query）。

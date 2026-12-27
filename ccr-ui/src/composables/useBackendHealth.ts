@@ -8,7 +8,7 @@ import {
   isBackendHealthPayloadHealthy,
   systemKeys,
   type BackendHealthPayload,
-} from '@/features/system/queries'
+} from '@/stores/queries/system'
 import { getErrorMessage } from '@/utils/errorHandler'
 
 export type BackendHealthStatus = 'unsupported' | 'unknown' | 'checking' | 'ok' | 'error'

@@ -1,5 +1,5 @@
 import { getCheckinJobStatus, startCheckinJob } from '@/api'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import type {
   AccountInfo,
   CheckinDisplayResponse,

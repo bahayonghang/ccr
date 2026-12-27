@@ -1,7 +1,7 @@
 import { useCallback } from 'react'
 import i18n from 'i18next'
 import { initReactI18next, useTranslation } from 'react-i18next'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import type { TranslateFunction } from '@/utils/tf'
 import { bootLocaleMessages } from './bootMessages'
 import { cloneUnescapedMessages } from './formatMessage'

@@ -11,7 +11,7 @@ import {
   CODEX_DASHBOARD_STALE_TIME,
   CODEX_VERSION_STALE_TIME,
   codexKeys,
-} from '@/features/codex/queries'
+} from '@/stores/queries/codex'
 import { getErrorMessage } from '@/utils/errorHandler'
 import { perfMark, perfMeasure } from '@/utils/perfTelemetry'
 

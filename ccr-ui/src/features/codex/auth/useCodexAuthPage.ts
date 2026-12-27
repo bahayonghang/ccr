@@ -4,7 +4,7 @@ import { codexAuthOff, codexProfileOff } from '@/api/domains/codex'
 import { surfaceNotify } from '@/configs/surfaceNotify'
 import type { CodexAccountQuota, CodexAuthAccountItem, CodexAuthCurrentInfo, CodexModelProviderRecord, CodexProfile, LoginState } from '@/types'
 import { extractErrorMessage } from '@/utils/errorHandler'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import type { TranslateFunction } from '@/utils/tf'
 import type { CodexTf } from '../useCodexLocale'
 import {

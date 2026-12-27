@@ -65,7 +65,7 @@ describe('generated small-domain clients', () => {
       readFile('src/api/domains/environment.ts', 'utf8'),
       readFile('src/api/domains/events.ts', 'utf8'),
       readFile('src/api/domains/monitoring.ts', 'utf8'),
-      readFile('src/utils/logger.ts', 'utf8'),
+      readFile('src/logger.ts', 'utf8'),
       readFile('src/api/tauri.ts', 'utf8'),
       readFile('src/api/runtime/system.ts', 'utf8'),
       readFile('src/api/runtime/environment.ts', 'utf8'),

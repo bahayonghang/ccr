@@ -19,7 +19,7 @@ import { SessionDetailPanel } from './sessions/SessionDetailPanel'
 import { SessionListPanel } from './sessions/SessionListPanel'
 import { DETAIL_LIMIT, EXPORT_LIMIT, SESSION_LIMIT, formatTokenCount } from './sessions/session-format'
 import { panelCardClass } from './ui-classes'
-import { codexKeys } from './queries'
+import { codexKeys } from '../../stores/queries/codex'
 import { useCodexLocale } from './useCodexLocale'
 import type { CodexSessionSummary } from '@/types'
 

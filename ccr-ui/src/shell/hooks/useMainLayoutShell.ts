@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { isTauriEnvironment } from '@/api/runtime/environment'
-import { useShellPreferencesStore } from '@/shell/stores/shellPreferences'
+import { useShellPreferencesStore } from '@/stores/shellPreferences'
 
 // MainLayout 外壳瞬态（08-22-state-logic-port 批次 5；原 composable 语义等价迁移）。
 // isSidebarOpen / isResizing / isMobileSidebar 为壳层瞬态 → useState；

@@ -8,7 +8,7 @@ import {
   getLocalDateWindow,
   getUsageRangePresetImportDays,
   getUsageRangePresetSpanDays,
-} from '@/views/usage/dateWindow'
+} from '@/utils/usage/dateWindow'
 
 describe('usage date window helpers', () => {
   it('formats local calendar dates without UTC shifting', () => {
@@ -81,7 +81,7 @@ describe('usage date window helpers', () => {
   })
 
   it.each(['UTC', 'America/Chicago', 'Asia/Shanghai'])('counts calendar days across DST in %s', (timezone) => {
-    const helper = resolve('src/views/usage/dateWindow.ts')
+    const helper = resolve('src/utils/usage/dateWindow.ts')
     const script = `import { getUsageRangePresetSpanDays as span, getUsageRangePresetImportDays as days } from ${JSON.stringify(helper)};
 process.stdout.write(JSON.stringify({
   allTime: span('all_time', ['2026-01-01', '2026-04-10']),

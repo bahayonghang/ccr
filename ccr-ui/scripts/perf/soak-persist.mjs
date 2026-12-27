@@ -211,7 +211,7 @@ const readMetrics = async (send) => {
   }
   const { metrics } = await send('Performance.getMetrics')
   const map = Object.fromEntries((metrics || []).map((item) => [item.name, item.value]))
-  let usedJSHeapSize = null
+  let usedJSHeapSize
   try {
     const evaluated = await send('Runtime.evaluate', {
       expression: 'performance.memory ? performance.memory.usedJSHeapSize : null',

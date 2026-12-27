@@ -1,4 +1,4 @@
-import { useShellPreferencesStore } from '@/shell/stores/shellPreferences'
+import { useShellPreferencesStore } from '@/stores/shellPreferences'
 import { SIcon } from '@/ui/s-icon'
 
 export function ThemeToggle() {

@@ -16,7 +16,7 @@ import {
   codexProfilePresentation,
 } from '@/configs/profilePresentation'
 import { ProfilesSurface } from '@/features/platform/profiles/ProfilesSurface'
-import { useProfilesViewStore } from '@/features/profiles/stores'
+import { useProfilesViewStore } from '@/stores/profiles'
 import { claudeDisplayRecords, codexDisplayRecords } from '../fixtures/profiles'
 import '@/ui/primitives.css'
 import '@/components/profiles/profiles-shared.css'

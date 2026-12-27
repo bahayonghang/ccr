@@ -5,7 +5,7 @@ import { surfaceNotify } from '@/configs/surfaceNotify'
 import { PageHeader, PageShell, StatTile } from '@/ui'
 import type { BudgetStatus, SetBudgetRequest } from '@/types'
 import { getErrorMessage } from '@/utils/errorHandler'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { hydrateUsageLocale } from '../translate'
 import '../styles/budget-view.css'
 

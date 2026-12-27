@@ -30,9 +30,9 @@ Consequences:
 
 ## 2. options build discipline
 
-- All usage chart options go through `src/views/usage/usageChartOptions.ts`
+- All usage chart options go through `src/utils/usage/usageChartOptions.ts`
   factories (`buildTrendChartOptions` / `buildDistributionPieOptions`) or the same
-  shape in `src/views/usage/usageDailyBarChart.ts` (`buildDailyBarChartOptions`):
+  shape in `src/utils/usage/usageDailyBarChart.ts` (`buildDailyBarChartOptions`):
   **static skeleton as module-level `Object.freeze` constants**; the factory only
   injects theme colors, locale, and axis scalars.
 - Options memo dependencies may only be: theme, locale, axis shape
@@ -174,7 +174,7 @@ daily trend must use `xaxis.type: 'datetime'`. Labels go through
   `formatTrendAxisLabel` (en-US `Jul 22`, zh-CN `7月22日`).
 
 Usage Tokens / Cost daily bar charts (`UsageTokensTab` / `UsageCostTab`) use the
-same datetime axis through `src/views/usage/usageDailyBarChart.ts`
+same datetime axis through `src/utils/usage/usageDailyBarChart.ts`
 (`buildDailyBarChartOptions` + `toDailyBarPoints`). Options depend on theme,
 locale, `tickAmount` / granularity, and stacked shape — not the trend row array
 identity. Series points are `{ x: UTC midnight, y }` with join-key identity

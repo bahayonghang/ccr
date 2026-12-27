@@ -2,7 +2,7 @@ import { render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { describe, expect, it } from 'vitest'
 import { DashboardNextActions } from '@/features/usage/dashboard/DashboardNextActions'
-import type { DashboardAction } from '@/views/dashboard/dashboardPresentation'
+import type { DashboardAction } from '@/utils/dashboard/dashboardPresentation'
 
 const action = (overrides: Partial<DashboardAction> & Pick<DashboardAction, 'id'>): DashboardAction => ({
   titleKey: 'dashboard.actions.commandRunnerTitle',

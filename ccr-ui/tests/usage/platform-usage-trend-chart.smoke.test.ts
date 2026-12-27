@@ -7,14 +7,14 @@ import type { DailyTrend } from '@/types/usage'
 import {
   buildPlatformUsageTrendSeries,
   platformUsageTrendSeriesKey,
-} from '@/views/platform-usage/platformUsageTrendChart'
-import { getTrendTickAmount, parseUtcDate } from '@/views/usage/usageChartOptions'
+} from '@/utils/platform-usage/platformUsageTrendChart'
+import { getTrendTickAmount, parseUtcDate } from '@/utils/usage/usageChartOptions'
 
 const CHART_SOURCE_PATH = fileURLToPath(
   new URL('../../src/features/usage/platform/PlatformUsageTrendChart.tsx', import.meta.url),
 )
 const CHART_HELPER_PATH = fileURLToPath(
-  new URL('../../src/views/platform-usage/platformUsageTrendChart.ts', import.meta.url),
+  new URL('../../src/utils/platform-usage/platformUsageTrendChart.ts', import.meta.url),
 )
 
 const trend = (date: string, overrides: Partial<DailyTrend> = {}): DailyTrend => ({

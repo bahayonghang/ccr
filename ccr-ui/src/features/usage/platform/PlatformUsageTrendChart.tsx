@@ -7,9 +7,9 @@ import {
   buildChartTheme,
   formatTrendAxisLabel,
   getTrendTickAmount,
-} from '@/views/usage/usageChartOptions'
-import { buildPlatformUsageTrendSeries } from '@/views/platform-usage/platformUsageTrendChart'
-import { formatCost, formatTokens } from '@/views/usage/usageSummaryCards'
+} from '@/utils/usage/usageChartOptions'
+import { buildPlatformUsageTrendSeries } from '@/utils/platform-usage/platformUsageTrendChart'
+import { formatCost, formatTokens } from '@/utils/usage/usageSummaryCards'
 import { ApexChart } from '../charts/ApexChart'
 import '../styles/platform-usage-trend-chart.css'
 

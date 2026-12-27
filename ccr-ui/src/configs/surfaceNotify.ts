@@ -1,4 +1,4 @@
-import { useUIStore, type ConfirmDialogOptions } from '@/shell/stores/ui'
+import { useUIStore, type ConfirmDialogOptions } from '@/stores/ui'
 
 /** 共享层可导入 shell；base 组件通过 config.notify 间接发通知，避免 feature → shell。 */
 export const surfaceNotify = {

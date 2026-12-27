@@ -2,7 +2,7 @@ import { memo } from 'react'
 import { Link } from 'react-router'
 import { SIcon } from '@/ui'
 import type { IconName } from '@/config/icons'
-import type { DashboardAction } from '@/views/dashboard/dashboardPresentation'
+import type { DashboardAction } from '@/utils/dashboard/dashboardPresentation'
 import { useUsageT } from '../translate'
 import '../styles/dashboard-next-actions.css'
 

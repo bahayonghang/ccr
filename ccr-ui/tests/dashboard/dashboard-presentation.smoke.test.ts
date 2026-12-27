@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildDashboardPresentation,
   type DashboardPlatformSource,
-} from '@/views/dashboard/dashboardPresentation'
+} from '@/utils/dashboard/dashboardPresentation'
 import type { CliVersionEntry, SystemInfo } from '@/types'
 import type { MonitoringEntry } from '@/features/monitoring/monitoring-types'
 import type { HomeUsageOverviewResponse } from '@/types/usage'

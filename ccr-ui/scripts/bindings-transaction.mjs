@@ -65,6 +65,7 @@ export const withGeneratedDirectory = async (directory, operation, {
       throw new AggregateError(
         failure ? [failure, error] : [error],
         `Failed to restore generated bindings at ${directory}: ${error.message}`,
+        { cause: error },
       )
     }
   }

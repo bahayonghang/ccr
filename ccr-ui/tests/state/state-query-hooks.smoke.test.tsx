@@ -32,7 +32,7 @@ import { getUsageSummaryV2, listConfigs, listCommands } from '@/api'
 import { useClaudeObserverInsight, useSetClaudeObserverSubscription } from '@/features/claude/queries'
 import { useCommands } from '@/features/commands/queries'
 import { useConfigsList } from '@/features/configs/queries'
-import { useUsageSummary, usageKeys } from '@/features/usage/queries'
+import { useUsageSummary, usageKeys } from '@/stores/queries/usage'
 
 import {
   codexDeleteModelProvider,

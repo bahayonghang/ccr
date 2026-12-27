@@ -1,12 +1,12 @@
 import type { ModelStat, ProjectStat, ProviderBreakdown } from '@/types/usage'
 import type { TranslateFunction } from '@/utils/tf'
-import { shortenPath } from '@/views/usage/usageOverviewInsights'
-import { usageSourceFallbackLabel } from '@/views/usage/usageSources'
-import { formatPercent } from '@/views/usage/usageSummaryCards'
+import { shortenPath } from '@/utils/usage/usageOverviewInsights'
+import { usageSourceFallbackLabel } from '@/utils/usage/usageSources'
+import { formatPercent } from '@/utils/usage/usageSummaryCards'
 import {
   getUsageTokenRowChartTotal,
   type UsageTokenBreakdownRow,
-} from '@/views/usage/usageTokenBreakdown'
+} from '@/utils/usage/usageTokenBreakdown'
 import type {
   UsageLedgerAlign,
   UsageLedgerCell,

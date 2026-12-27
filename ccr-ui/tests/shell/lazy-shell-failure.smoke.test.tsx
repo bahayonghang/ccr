@@ -2,9 +2,9 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { APP_NAME } from '@/config/appMeta'
 import { GlobalConfirmDialog } from '@/shell/GlobalConfirmDialog'
-import { useUIStore } from '@/shell/stores/ui'
+import { useUIStore } from '@/stores/ui'
 import { Titlebar } from '@/shell/Titlebar'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 
 vi.mock('@/ui/confirm-modal', () => Promise.reject(new Error('confirm chunk unavailable')))
 vi.mock('@/ui/base-modal', () => Promise.reject(new Error('about chunk unavailable')))

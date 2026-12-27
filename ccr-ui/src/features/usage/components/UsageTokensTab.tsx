@@ -3,14 +3,14 @@ import {
   getUsageTokenRowChartTotal,
   toUsageTokenBreakdownRows,
   type UsageTokenBreakdownMode,
-} from '@/views/usage/usageTokenBreakdown'
-import { buildChartTheme, getTrendTickAmount } from '@/views/usage/usageChartOptions'
+} from '@/utils/usage/usageTokenBreakdown'
+import { buildChartTheme, getTrendTickAmount } from '@/utils/usage/usageChartOptions'
 import {
   buildDailyBarChartOptions,
   stabilizeDailyBarSeries,
   toDailyBarPoints,
   type DailyBarSeries,
-} from '@/views/usage/usageDailyBarChart'
+} from '@/utils/usage/usageDailyBarChart'
 import { ApexChart } from '../charts/ApexChart'
 import { useUsageDashboardContext } from '../UsageDashboardContext'
 import { useUsageT } from '../translate'

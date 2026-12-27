@@ -6,7 +6,7 @@ import {
   groupModelDistribution,
   groupModelTokenDistribution,
   selectTrendGranularity,
-} from '@/views/usage/usageDashboardPresentation'
+} from '@/utils/usage/usageDashboardPresentation'
 import { makeModelStat } from '../helpers/usageFixtures'
 
 const buildTrend = (date: string, multiplier: number): DailyTrend => ({

@@ -4,7 +4,7 @@ import type {
   DashboardMetricValue,
   DashboardPlatformRow,
   DashboardSessionIndexState,
-} from '@/views/dashboard/dashboardPresentation'
+} from '@/utils/dashboard/dashboardPresentation'
 import { useUsageT } from '../translate'
 import '../styles/dashboard-platform-matrix.css'
 

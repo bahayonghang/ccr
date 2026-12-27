@@ -12,7 +12,7 @@ import { surfaceNotify } from '@/configs/surfaceNotify'
 import { ClaudeSubnav } from '@/features/claude/ClaudeSubnav'
 import { t } from '@/features/claude/locale'
 import { AsyncStatePanel, PageHeader, PageShell, SIcon } from '@/ui'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 
 interface PromptForm {
   content: string

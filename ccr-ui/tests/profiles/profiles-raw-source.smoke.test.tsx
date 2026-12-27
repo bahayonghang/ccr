@@ -4,7 +4,7 @@ import { createMemoryRouter, RouterProvider } from 'react-router'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { claudeProfilePresentation } from '@/configs/profilePresentation'
 import { ProfilesSurface } from '@/features/platform/profiles/ProfilesSurface'
-import { useUIStore } from '@/shell/stores/ui'
+import { useUIStore } from '@/stores/ui'
 import { claudeDisplayRecords } from '../fixtures/profiles'
 
 const renderRouted = (ui: ReactElement) => {

@@ -50,13 +50,13 @@ const persistSidebarWidth = (value: number): void => {
   }
 }
 
-type ShellPreferencesStore = typeof import('@/shell/stores/shellPreferences').useShellPreferencesStore
+type ShellPreferencesStore = typeof import('@/stores/shellPreferences').useShellPreferencesStore
 
 const withShellStore = async (
   run: (store: ShellPreferencesStore) => void,
 ): Promise<void> => {
   try {
-    const mod = await import('@/shell/stores/shellPreferences')
+    const mod = await import('@/stores/shellPreferences')
     run(mod.useShellPreferencesStore)
   } catch {
     // 动态加载失败时仍完成 utils/api 写入

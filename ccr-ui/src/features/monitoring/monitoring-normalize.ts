@@ -1,5 +1,5 @@
 import type { UnknownRecord } from '@/types/common'
-import type { LoggerEntry } from '@/utils/logger'
+import type { LoggerEntry } from '@/logger'
 import type { MonitoringEntry, MonitoringLevel } from './monitoring-types'
 
 let fallbackSequence = 0

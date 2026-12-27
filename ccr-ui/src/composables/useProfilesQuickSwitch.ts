@@ -1,5 +1,5 @@
 // Profiles 快速切换 React hook（08-22-state-logic-port 批次 5c）。
-// 状态承载已迁 `features/profiles/stores.ts`（Zustand 跨页共享，localStorage 按平台键
+// 状态承载已迁 `stores/profiles.ts`（Zustand 跨页共享，localStorage 按平台键
 // 逐 key 手动读写）；本文件是按平台取值的薄封装，导出名不变。
 //
 // 签名变化（消费方均为待迁移 .vue 视图 / ProfilesQuickRail / useProfilesHotkeys）：
@@ -16,7 +16,7 @@
 
 import { useCallback, useEffect, useMemo } from 'react'
 import { getClientPlatform } from '@/utils/windowChrome'
-import { PROFILES_PIN_CAP, useProfilesQuickSwitchStore } from '@/features/profiles/stores'
+import { PROFILES_PIN_CAP, useProfilesQuickSwitchStore } from '@/stores/profiles'
 
 export { PROFILES_PIN_CAP }
 

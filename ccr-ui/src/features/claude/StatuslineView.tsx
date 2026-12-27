@@ -5,7 +5,7 @@ import { surfaceNotify } from '@/configs/surfaceNotify'
 import { ClaudeSubnav } from '@/features/claude/ClaudeSubnav'
 import { t } from '@/features/claude/locale'
 import { PageHeader, PageShell, SIcon, Spinner } from '@/ui'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 
 interface StatuslineForm {
   enabled: boolean

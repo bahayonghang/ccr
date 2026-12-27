@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 
 // commandsView store（08-22-state-logic-port 批次 4；原 Pinia `stores/commandsView.ts`
 // 的 Options-API 语义等价迁移）。localStorage 持久化键 `ccr-commands-view` 不变，

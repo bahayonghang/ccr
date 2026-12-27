@@ -8,7 +8,7 @@ import type {
   SyncOperationOutput,
   SyncStatusView,
 } from '@/types/syncSelection'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { useSyncT } from './locale'
 import { toErrorMessage } from './sync-mask'
 import { buildErrorOutput, buildOperationOutput } from './sync-output'

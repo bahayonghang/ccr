@@ -220,7 +220,6 @@ export type CodexAuthAccountItem = import('./generated/codex_auth/CodexAuthAccou
 export type CodexAuthCurrentInfo = import('./generated/codex_auth/CodexAuthCurrentInfo').CodexAuthCurrentInfo
 export type CodexAuthListResponse = import('./generated/codex_auth/CodexAuthListResponse').CodexAuthListResponse
 export type CodexAuthCurrentResponse = import('./generated/codex_auth/CodexAuthCurrentResponse').CodexAuthCurrentResponse
-export type CodexAuthSaveRequest = import('@/api/generated/codexAuth').CodexAuthSaveRequest
 export type CodexAuthProcessResponse = import('./generated/codex_auth/CodexAuthProcessResponse').CodexAuthProcessResponse
 
 export type CodexOAuthStartResponse = import('./generated/codex_auth/CodexOAuthStartResponse').CodexOAuthStartResponse

@@ -4,7 +4,7 @@ import {
   DEFAULT_USAGE_RANGE_PRESET,
   getReportDateRangeWindow,
   type UsageRangePreset,
-} from '@/views/usage/dateWindow'
+} from '@/utils/usage/dateWindow'
 
 // usage 视图偏好 store（08-22-state-logic-port 批次 4）。
 // 原 Pinia `stores/usage.ts`（991 行）的数据切片已迁 Query（本目录 queries.ts）；

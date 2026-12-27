@@ -9,7 +9,7 @@ import {
 import { useBlocker } from 'react-router'
 import type { RawFileGetResult, RawProfilesSaveResult } from '@/api/domains/configRawTypes'
 import { useShellT } from '@/shell/i18n'
-import { useUIStore } from '@/shell/stores/ui'
+import { useUIStore } from '@/stores/ui'
 import { BaseModal, SIcon } from '@/ui'
 import './profiles-shared.css'
 

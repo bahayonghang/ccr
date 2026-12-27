@@ -25,7 +25,7 @@ const injectLogs = async (page, count) => {
   return page.evaluate(async (n) => {
     // 应用自身 logger 模块：监控页 useMonitoringFeed 通过 logger.subscribe 接收，
     // 与真实前端日志（claudeObserver 告警、Perf 路由计时等）同一注入管道。
-    const mod = await import('/src/utils/logger.ts')
+    const mod = await import('/src/logger.ts')
     for (let i = 0; i < n; i++) {
       mod.logger.info(`perf-scenario2-synthetic-row-${i}`, { i, pad: 'x'.repeat(40) })
       if (i % 100 === 0) {

@@ -10,7 +10,7 @@ vi.mock('@/utils/tauriWindow', () => ({
   getCurrentWindowSafe,
 }))
 
-vi.mock('@/utils/logger', () => ({
+vi.mock('@/logger', () => ({
   logger: {
     warn: loggerWarn,
   },

@@ -2,7 +2,7 @@
 // ApexCharts category + trim 会按全部点数分槽，30 天 ISO 日期会被裁成 2026-07...。
 import type { DailyTrend } from '@/types/usage'
 import type { PlatformUsageMetric } from '@/types/platformUsageInsight'
-import { parseUtcDate } from '@/views/usage/usageChartOptions'
+import { parseUtcDate } from '@/utils/usage/usageChartOptions'
 
 export type PlatformUsageTrendPoint = {
   x: number

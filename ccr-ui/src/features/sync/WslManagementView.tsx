@@ -12,7 +12,7 @@ import {
   type WslCliStatus,
   type WslDistro,
 } from '@/api/runtime/wsl'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { getClientPlatform } from '@/utils/windowChrome'
 import { PageHeader, PageShell, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SIcon } from '@/ui'
 import { useSyncTt } from './locale'

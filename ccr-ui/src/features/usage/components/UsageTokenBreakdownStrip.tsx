@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import type { UsageSummary } from '@/types/usage'
-import { formatPercent, formatTokens } from '@/views/usage/usageSummaryCards'
-import { usageTokenCategoryColors } from '@/views/usage/usageChartOptions'
+import { formatPercent, formatTokens } from '@/utils/usage/usageSummaryCards'
+import { usageTokenCategoryColors } from '@/utils/usage/usageChartOptions'
 import { useUsageT } from '../translate'
 import '../styles/usage-token-breakdown-strip.css'
 

@@ -14,7 +14,7 @@ import {
   formatTokens,
   type CodexDashboardActionItem,
 } from './dashboard-model'
-import { CODEX_DASHBOARD_STALE_TIME, CODEX_VERSION_STALE_TIME, codexKeys } from './queries'
+import { CODEX_DASHBOARD_STALE_TIME, CODEX_VERSION_STALE_TIME, codexKeys } from '../../stores/queries/codex'
 
 const measureAsync = async <T>(scope: string, action: () => Promise<T>): Promise<T> => {
   const token = `${scope}:${Date.now()}:${Math.random().toString(16).slice(2)}`

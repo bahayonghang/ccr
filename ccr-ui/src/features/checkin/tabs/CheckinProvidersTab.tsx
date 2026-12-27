@@ -14,7 +14,7 @@ import type {
   WafCookieRecoveryResult,
   WafCookieStatus,
 } from '@/types/checkin'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { BaseModal, SIcon, buttonClass } from '@/ui'
 import {
   countBuiltinProviderDialects,

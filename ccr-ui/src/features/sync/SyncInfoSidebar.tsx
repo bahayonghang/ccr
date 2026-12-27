@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react'
 import { clearWebdavConfig } from '@/api'
 import type { SyncStatusView } from '@/types/syncSelection'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { BaseModal, buttonClass } from '@/ui'
 import { useSyncT } from './locale'
 import { SyncAccountDialog } from './SyncAccountDialog'

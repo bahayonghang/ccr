@@ -1,5 +1,5 @@
 import type { Color } from '@tauri-apps/api/window'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { getCurrentWindowSafe } from '@/utils/tauriWindow'
 import { getClientPlatform } from '@/utils/windowChrome'
 import type { ResolvedThemeMode } from '@/utils/themeBootstrap'

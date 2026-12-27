@@ -5,8 +5,8 @@ import { createTf } from '@/utils/tf'
 import { scheduleWhenIdle } from '@/utils/scheduling'
 import { PillToggleGroup, SIcon } from '@/ui'
 import type { HomeUsageOverviewResponse } from '@/types/usage'
-import type { DashboardSessionIndexState } from '@/views/dashboard/dashboardPresentation'
-import { homeUsageKeys } from '../queries'
+import type { DashboardSessionIndexState } from '@/utils/dashboard/dashboardPresentation'
+import { homeUsageKeys } from '../../../stores/queries/usage'
 import { useUsageT } from '../translate'
 import {
   compactLabel,

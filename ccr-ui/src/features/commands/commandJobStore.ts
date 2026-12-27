@@ -3,7 +3,7 @@ import { cancelCcrCommandJob, getCcrCommandJobStatus, startCcrCommandJob } from 
 import { addRecentItem, clearRecentItems, getRecentItems } from '@/api/domains/uiState'
 import type { CommandJobDelta, CommandJobSnapshot } from '@/types'
 import type { CommandHistoryDto } from '@/types/generated/ui_state/CommandHistoryDto'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import {
   COMMAND_EVENT_BUFFER_CAP, COMMAND_OUTPUT_LINES_PER_CHANNEL, COMMAND_RECONCILE_WINDOW_MS, commandJobMissing, emptyCommandJob, isCommandActive,
   isCommandTerminal, mergeCommandDelta, mergeCommandSnapshot, type CommandJobState,

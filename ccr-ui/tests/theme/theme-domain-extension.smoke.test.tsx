@@ -46,6 +46,8 @@ describe('theme domain extension（08-22-design-system 批次 5 / AC7）', () =>
     try {
       applyFlavorToDocument('neutral')
       expect(readRootVar('--color-bg-surface-rgb')).toBe('251 252 253')
+      const surface = container.firstElementChild as HTMLElement
+      expect(window.getComputedStyle(surface).backgroundColor).toBe('rgb(251, 252, 253)')
 
       applyFlavorToDocument('ink-test' as FlavorMode)
       expect(document.documentElement.getAttribute('data-flavor')).toBe('ink-test')
@@ -53,11 +55,7 @@ describe('theme domain extension（08-22-design-system 批次 5 / AC7）', () =>
       expect(document.documentElement.getAttribute('data-resolved-flavor')).toBe('ink-test')
       expect(readRootVar('--color-bg-surface-rgb')).toBe('9 30 22')
 
-      // 工具类仍引用运行时变量（链条完整，界面消费的颜色随变量重解析）。
-      const elementStyle = window.getComputedStyle(
-        container.firstElementChild as HTMLElement,
-      )
-      expect(elementStyle.backgroundColor).toBe('rgb(var(--color-bg-surface-rgb))')
+      expect(window.getComputedStyle(surface).backgroundColor).toBe('rgb(9, 30, 22)')
     } finally {
       style.remove()
       applyFlavorToDocument('neutral')

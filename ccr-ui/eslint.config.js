@@ -57,6 +57,11 @@ export const boundaryPolicies = [
                 },
               },
             },
+            // 平台的公共配置组件只经契约指定的桥接文件导出。
+            {
+              from: { file: { path: 'src/features/platform/profiles/shared.ts' } },
+              allow: { to: { file: { path: 'src/components/profiles/index.ts' } } },
+            },
             // 未迁移视图/组件（legacy-feature）：迁移期间保持现状互通，收敛由统一层完成
             {
               from: { element: { type: 'legacy-feature' } },
@@ -255,11 +260,6 @@ export default [
       ],
     },
   },
-  // src/features/platform/profiles/shared.ts：再导出 components/profiles 共享层。
-  // features/platform 不得跨域导入 legacy-feature；此文件是协同点 F 指定的再导出点
-  // （profiles-shared-interfaces.md §1）。归属 08-22-platform-unify。
-  { files: ['src/features/platform/profiles/shared.ts'], rules: { 'boundaries/dependencies': 'off' } },
-
   // ── 批次 4 逐文件登记豁免（08-22-arch-quality-perf，完整清单与处置见 implement.md 批次 4 证据块）────────
   // 原则（prd R12、AC11）：无全局豁免、源文件不加 eslint-disable，只在配置中按「文件 × 规则」关闭，并注明处置。
   // 类型安全 no-unsafe-* 系列（R4）：当前 src/ 全部 69 处已就地修复（类型收窄 / 显式标注 / 根因修复 vue-i18n
@@ -326,7 +326,7 @@ export default [
       '@typescript-eslint/no-require-imports': 'off',
 
       // General rules - 安全检查
-      // console 全量收口到 utils/logger.ts，源码中禁止直用
+      // console 全量收口到 logger.ts，源码中禁止直用
       'no-console': 'error',
       'no-debugger': process.env.NODE_ENV === 'production' ? 'error' : 'warn',
       'prefer-const': 'warn',
@@ -459,18 +459,18 @@ export default [
   // src/utils/usageDashboardPayload.ts：max-params 4，纯变换迁入 utils（08-22-state-logic-port 批次 4，路径更新）
   { files: ['src/utils/usageDashboardPayload.ts'], rules: { 'max-params': 'off' } },
   // ── 归 08-22-views-usage（Usage / Dashboard / platform-usage 视图子任务）───────────────
-  // src/views/dashboard/dashboardPresentation.ts：max-lines 663、complexity 27、max-params 5，dashboard 展示层归属 views-usage
-  { files: ['src/views/dashboard/dashboardPresentation.ts'], rules: { 'max-lines': 'off', complexity: 'off', 'max-params': 'off' } },
-  // src/views/usage/usageOpsCockpit.ts：max-lines 516、complexity 51、max-params 4，usage 展示层归属 views-usage
-  { files: ['src/views/usage/usageOpsCockpit.ts'], rules: { 'max-lines': 'off', complexity: 'off', 'max-params': 'off' } },
-  // src/views/platform-usage/platformUsagePresentation.ts：complexity 18、max-params 5，platform-usage 展示层归属 views-usage
-  { files: ['src/views/platform-usage/platformUsagePresentation.ts'], rules: { complexity: 'off', 'max-params': 'off' } },
-  // src/views/usage/usageChartOptions.ts：max-params 4，usage 图表配置归属 views-usage
-  { files: ['src/views/usage/usageChartOptions.ts'], rules: { 'max-lines': 'off', 'max-params': 'off' } },
-  // src/views/usage/usageOverviewInsights.ts：max-params 4，usage 展示层归属 views-usage
-  { files: ['src/views/usage/usageOverviewInsights.ts'], rules: { 'max-params': 'off' } },
-  // src/views/usage/usageSummaryCards.ts：max-params 5，usage 展示层归属 views-usage
-  { files: ['src/views/usage/usageSummaryCards.ts'], rules: { 'max-params': 'off' } },
+  // src/utils/dashboard/dashboardPresentation.ts：max-lines 663、complexity 27、max-params 5，dashboard 展示层归属 views-usage
+  { files: ['src/utils/dashboard/dashboardPresentation.ts'], rules: { 'max-lines': 'off', complexity: 'off', 'max-params': 'off' } },
+  // src/utils/usage/usageOpsCockpit.ts：max-lines 516、complexity 51、max-params 4，usage 展示层归属 views-usage
+  { files: ['src/utils/usage/usageOpsCockpit.ts'], rules: { 'max-lines': 'off', complexity: 'off', 'max-params': 'off' } },
+  // src/utils/platform-usage/platformUsagePresentation.ts：complexity 18、max-params 5，platform-usage 展示层归属 views-usage
+  { files: ['src/utils/platform-usage/platformUsagePresentation.ts'], rules: { complexity: 'off', 'max-params': 'off' } },
+  // src/utils/usage/usageChartOptions.ts：max-params 4，usage 图表配置归属 views-usage
+  { files: ['src/utils/usage/usageChartOptions.ts'], rules: { 'max-lines': 'off', 'max-params': 'off' } },
+  // src/utils/usage/usageOverviewInsights.ts：max-params 4，usage 展示层归属 views-usage
+  { files: ['src/utils/usage/usageOverviewInsights.ts'], rules: { 'max-params': 'off' } },
+  // src/utils/usage/usageSummaryCards.ts：max-params 5，usage 展示层归属 views-usage
+  { files: ['src/utils/usage/usageSummaryCards.ts'], rules: { 'max-params': 'off' } },
   // ── 归 08-22-views-checkin（CheckIn 视图子任务）───────────────────────────────────
   // src/views/checkin/composables/useCheckinState.ts：max-lines 569，checkin 视图内 composable 归属 views-checkin
   { files: ['src/views/checkin/composables/useCheckinState.ts'], rules: { 'max-lines': 'off' } },
@@ -495,8 +495,8 @@ export default [
   // ── 归 08-22-shell-port（应用外壳 / 路由 / 通用工具）──────────────────────────────────
   // src/router/index.ts：max-lines 594，75 条路由表在 shell-port 迁移路由时改写（其 Scope 明确含 src/router/index.ts）
   { files: ['src/router/index.ts'], rules: { 'max-lines': 'off' } },
-  // src/utils/logger.ts：max-depth 3，通用日志收口（no-console 依赖），归属 shell-port
-  { files: ['src/utils/logger.ts'], rules: { 'max-depth': 'off' } },
+  // src/logger.ts：max-depth 3，通用日志收口（no-console 依赖），归属 shell-port
+  { files: ['src/logger.ts'], rules: { 'max-depth': 'off' } },
   // src/utils/errorHandler.ts：max-depth 3，通用错误处理工具，归属 shell-port
   { files: ['src/utils/errorHandler.ts'], rules: { 'max-depth': 'off' } },
   // src/utils/logRedact.ts：max-params 4、max-depth 3，凭据脱敏工具，通用收口（logger 依赖），归属 shell-port
@@ -538,7 +538,7 @@ export default [
           project: './tsconfig.json',
         },
       },
-      'boundaries/ignore-paths': ['src/types/generated/**'],
+      'boundaries/ignore': ['src/types/generated/**'],
     },
     rules: {
       'boundaries/dependencies': [

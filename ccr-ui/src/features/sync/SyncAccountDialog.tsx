@@ -9,7 +9,7 @@ import {
 } from '@/types/sync'
 import type { SyncStatusView } from '@/types/syncSelection'
 import { getErrorMessage } from '@/utils/errorHandler'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { BaseModal, Checkbox, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, SIcon, Switch, buttonClass } from '@/ui'
 import { useSyncT } from './locale'
 

@@ -1,7 +1,7 @@
 import { capturedReportClock, reportNow } from '@/utils/reportClock'
 import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router'
-import type { DashboardBackendStatus } from '@/views/dashboard/dashboardPresentation'
+import type { DashboardBackendStatus } from '@/utils/dashboard/dashboardPresentation'
 import { useUsageT } from '../translate'
 import type { DashboardSignalEntry } from './useDashboardSignals'
 import '../styles/dashboard-status-bar.css'

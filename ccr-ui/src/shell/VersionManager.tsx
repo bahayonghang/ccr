@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { checkUpdate, getVersion, updateCCR } from '@/api'
 import type { VersionInfo } from '@/types/generated/system/VersionInfo'
 import { useShellT } from '@/shell/i18n'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { SIcon } from '@/ui/s-icon'
 import { UpdateModal, type UpdateStage } from './UpdateModal'
 

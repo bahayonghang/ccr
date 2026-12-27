@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BenchmarkS2Panel } from '@/features/monitoring/BenchmarkS2Panel'
 import { setLocale } from '@/i18n'
 import { GlobalConfirmDialog } from '@/shell/GlobalConfirmDialog'
-import { useUIStore } from '@/shell/stores/ui'
+import { useUIStore } from '@/stores/ui'
 import type { BenchmarkS2SnapshotDto } from '@/types/generated/benchmark/BenchmarkS2SnapshotDto'
 
 const api = vi.hoisted(() => ({

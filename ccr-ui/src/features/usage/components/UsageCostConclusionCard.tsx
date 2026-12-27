@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { SIcon } from '@/ui'
-import type { UsageSummaryCard } from '@/views/usage/usageSummaryCards'
+import type { UsageSummaryCard } from '@/utils/usage/usageSummaryCards'
 import { Sparkline } from '../Sparkline'
 import { useUsageT } from '../translate'
 import '../styles/usage-cost-conclusion-card.css'

@@ -20,10 +20,10 @@
   - `shell` → `src/shell`
   - `feature` → `src/features/<domain>` (domain captured)
   - `legacy-feature` → `src/views`, `src/components`
-  - `store` → `src/stores`
+  - `store` → `src/stores`, including shared query definitions in `src/stores/queries`
   - `composable` → `src/composables`
   - `api` → `src/api`
-  - `utils` → `src/utils`
+  - `utils` → `src/utils`, including pure usage and dashboard presentation helpers
   - `types` → `src/types`
   - `shared` → `src` (catch-all glue: main / router / i18n / configs)
 
@@ -48,7 +48,7 @@ Allowed edges (mirrors `boundaryPolicies`):
 - `ui-primitive` → `types` / `utils` / `shared` only.
 - `shell` / `shared` → any internal layer (glue may depend on everything).
 - `feature` → `store`, `api`, `types`, `utils`, `ui-primitive`, `shared`, same-domain `feature`, `feature/platform`.
-- `legacy-feature` → any internal layer (migration-period policy, see §6).
+- `legacy-feature` → any internal layer (migration-period policy, see §6). The platform profile bridge `src/features/platform/profiles/shared.ts` may re-export `src/components/profiles/index.ts` only; all its other edges remain checked.
 - `store` → `api`, `types`, `utils`, `shared`, `store`.
 - `composable` → `api`, `types`, `utils`, `shared`, `store`, `composable`.
 - `api` → `api`, `types`, `utils`, `shared`.

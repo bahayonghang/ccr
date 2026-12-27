@@ -5,7 +5,7 @@ import {
   getTodayCheckinStats,
   listBuiltinProviders,
 } from '@/api'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import type {
   AccountsResponse,
   BuiltinProvidersResponse,

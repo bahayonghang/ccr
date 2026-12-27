@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 import { isTauriRuntime } from '@/utils/tauriRuntime'
 import { createEventBatcher } from './eventBatcher'
 import { subscribeMonitoring } from './monitoring-listeners'

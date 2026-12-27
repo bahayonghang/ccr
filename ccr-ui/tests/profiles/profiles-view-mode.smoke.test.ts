@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { useProfilesViewStore } from '@/features/profiles/stores'
+import { useProfilesViewStore } from '@/stores/profiles'
 import { useProfilesSurface } from '@/features/platform/profiles/useProfilesSurface'
 import { claudeDisplayRecords } from '../fixtures/profiles'
 

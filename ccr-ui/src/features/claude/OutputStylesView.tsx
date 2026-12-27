@@ -8,7 +8,7 @@ import { StyleCard } from '@/features/claude/output-styles/StyleCards'
 import type { OutputStyle } from '@/types'
 import { BaseModal, ListSearchHeader, PageHeader, PageShell, SIcon, Spinner } from '@/ui'
 import { copyText } from '@/utils/clipboard'
-import { logger } from '@/utils/logger'
+import { logger } from '@/logger'
 
 interface StyleForm {
   name: string

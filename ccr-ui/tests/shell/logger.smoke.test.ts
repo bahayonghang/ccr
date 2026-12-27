@@ -9,7 +9,7 @@ import {
   MAX_FIELDS_JSON_BYTES,
   MAX_MESSAGE_CHARS,
   sanitizeLoggerData,
-} from '@/utils/logger'
+} from '@/logger'
 
 interface VectorCase {
   id: string

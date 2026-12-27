@@ -8,12 +8,12 @@ import {
   formatTrendTooltipLabel,
   getTrendTickAmount,
   parseUtcDate,
-} from '@/views/usage/usageChartOptions'
+} from '@/utils/usage/usageChartOptions'
 import {
   buildUsageDiagnosticsSummary,
   shouldRecommendCodexRepair,
-} from '@/views/usage/usageDiagnostics'
-import { formatCost, formatTokens } from '@/views/usage/usageSummaryCards'
+} from '@/utils/usage/usageDiagnostics'
+import { formatCost, formatTokens } from '@/utils/usage/usageSummaryCards'
 import { makeArchiveDiagnostics, makeModelStat } from '../helpers/usageFixtures'
 
 const summary = (overrides: Partial<UsageSummary> = {}): UsageSummary => ({
