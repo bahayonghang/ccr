@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { getUsageCapabilitiesV2, getUsageSummaryV2 } from '@/api'
 import type { UsageCapabilityReport, UsageFeatureCapability, UsageSummary } from '@/types/usage'
 import { isTauriRuntime } from '@/utils/tauriRuntime'
@@ -26,7 +26,10 @@ export function useMonitoringUsage(t: TranslateFunction) {
   const [usageUnavailableDetail, setUsageUnavailableDetail] = useState('')
   const [usageUpdatedAt, setUsageUpdatedAt] = useState<string | null>(null)
 
+  const request = useRef<symbol | null>(null)
   const loadUsageSummary = useCallback(async () => {
+    const id = Symbol()
+    request.current = id
     setUsageLoading(true)
     setUsageUnavailableDetail('')
     const stamp = new Date().toISOString()
@@ -43,6 +46,7 @@ export function useMonitoringUsage(t: TranslateFunction) {
     let capabilityError: unknown = null
     try {
       const capabilities = await getUsageCapabilitiesV2()
+      if (request.current !== id) return
       const capability = overviewCapability(capabilities)
       if (capability && !capability.supported) {
         setUsageSummary(null)
@@ -53,11 +57,13 @@ export function useMonitoringUsage(t: TranslateFunction) {
         return
       }
     } catch (error) {
+      if (request.current !== id) return
       capabilityError = error
     }
 
     try {
       const summary = await getUsageSummaryV2()
+      if (request.current !== id) return
       if (!summary || typeof summary.total_requests !== 'number') {
         throw new Error('Invalid usage summary payload')
       }
@@ -66,6 +72,7 @@ export function useMonitoringUsage(t: TranslateFunction) {
       setUsageUnavailableDetail('')
       setUsageUpdatedAt(stamp)
     } catch (error) {
+      if (request.current !== id) return
       setUsageSummary(null)
       setUsageStatus('unavailable')
       setUsageUnavailableDetail(
@@ -73,12 +80,13 @@ export function useMonitoringUsage(t: TranslateFunction) {
       )
       setUsageUpdatedAt(stamp)
     } finally {
-      setUsageLoading(false)
+      if (request.current === id) setUsageLoading(false)
     }
   }, [t])
 
   useEffect(() => {
     void loadUsageSummary()
+    return () => { request.current = null }
   }, [loadUsageSummary])
 
   return {

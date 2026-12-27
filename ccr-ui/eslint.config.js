@@ -444,8 +444,6 @@ export default [
   { files: ['src/composables/useGrokDashboard.ts'], rules: { 'max-lines': 'off', complexity: 'off', 'max-depth': 'off' } },
   // src/composables/useUnifiedMcp.ts：max-lines 534、complexity 17，composable 归属 state-logic-port
   { files: ['src/composables/useUnifiedMcp.ts'], rules: { 'max-lines': 'off', complexity: 'off' } },
-  // src/composables/useMonitoringFeed.ts：complexity 19，composable 归属 state-logic-port
-  { files: ['src/composables/useMonitoringFeed.ts'], rules: { 'max-lines': 'off', complexity: 'off' } },
   // src/composables/useStream.ts：max-depth 4，composable 归属 state-logic-port
   { files: ['src/composables/useStream.ts'], rules: { 'max-depth': 'off' } },
   // src/composables/useAgents.ts：max-depth 3，composable 归属 state-logic-port

@@ -4,6 +4,7 @@ export interface EventBatcher<T> {
   push: (item: T) => void
   dispose: () => void
   commit: () => void
+  discard: () => void
 }
 
 /** 高频事件缓冲：累积后定时批量提交。 */
@@ -33,12 +34,17 @@ export function createEventBatcher<T>(
     }, intervalMs)
   }
 
-  const dispose = () => {
-    commit()
+  const discard = () => {
+    buffer.length = 0
     if (timer === null) return
     clearInterval(timer)
     timer = null
   }
 
-  return { push, dispose, commit }
+  const dispose = () => {
+    commit()
+    discard()
+  }
+
+  return { push, dispose, commit, discard }
 }

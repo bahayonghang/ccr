@@ -4,7 +4,7 @@ import {
   type DashboardPlatformSource,
 } from '@/views/dashboard/dashboardPresentation'
 import type { CliVersionEntry, SystemInfo } from '@/types'
-import type { MonitoringEntry } from '@/composables/useMonitoringFeed'
+import type { MonitoringEntry } from '@/features/monitoring/monitoring-types'
 import type { HomeUsageOverviewResponse } from '@/types/usage'
 import { makeArchiveDiagnostics, makeSourceHealth } from '../helpers/usageFixtures'
 

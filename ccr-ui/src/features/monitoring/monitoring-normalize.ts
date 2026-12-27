@@ -138,28 +138,16 @@ export const buildEntryKey = (entry: MonitoringEntry): string => {
   return [entry.timestamp, entry.level, entry.channel, entry.eventType, entry.source, entry.message].join('|')
 }
 
-const compareEntriesByTimestamp = (left: MonitoringEntry, right: MonitoringEntry): number => {
-  return new Date(left.timestamp).getTime() - new Date(right.timestamp).getTime()
-}
-
-const trimEntries = (entries: MonitoringEntry[], maxEntries: number): MonitoringEntry[] => {
-  return entries.length > maxEntries ? entries.slice(-maxEntries) : entries
-}
-
-const insertEntryByTimestamp = (entries: MonitoringEntry[], entry: MonitoringEntry): MonitoringEntry[] => {
-  if (entries.length === 0) return [entry]
-  const lastEntry = entries[entries.length - 1]
-  if (compareEntriesByTimestamp(lastEntry, entry) <= 0) return [...entries, entry]
-  const nextEntries = [...entries]
+// 同时间的事件保持到达顺序；异常时间戳沿用旧插入逻辑，不重排已有记录。
+function insertionIndex(times: number[], time: number): number {
   let low = 0
-  let high = nextEntries.length
+  let high = times.length
   while (low < high) {
-    const mid = Math.floor((low + high) / 2)
-    if (compareEntriesByTimestamp(nextEntries[mid], entry) <= 0) low = mid + 1
+    const mid = (low + high) >>> 1
+    if (times[mid] <= time) low = mid + 1
     else high = mid
   }
-  nextEntries.splice(low, 0, entry)
-  return nextEntries
+  return low
 }
 
 export function mergeBatch(
@@ -168,13 +156,29 @@ export function mergeBatch(
   maxEntries: number,
 ): MonitoringEntry[] {
   const base = prev ?? []
-  const existingKeys = new Set(base.map(buildEntryKey))
   let merged = base
+  if (!batch.length) return base.length > maxEntries ? base.slice(-maxEntries) : base
+  const existingKeys = new Set<string>()
+  for (const entry of base) existingKeys.add(buildEntryKey(entry))
+  let times: number[] | undefined
+  let last = base.length ? Date.parse(base[base.length - 1].timestamp) : -Infinity
   for (const entry of batch) {
-    const entryKey = buildEntryKey(entry)
-    if (existingKeys.has(entryKey)) continue
-    existingKeys.add(entryKey)
-    merged = insertEntryByTimestamp(merged, entry)
+    const key = buildEntryKey(entry)
+    if (existingKeys.has(key)) continue
+    existingKeys.add(key)
+    // 首次写入才复制；顺序流只追加，首次乱序才构建时间索引。
+    if (merged === base) merged = base.slice()
+    const time = Date.parse(entry.timestamp)
+    if (!merged.length || last <= time) {
+      merged.push(entry)
+      times?.push(time)
+      last = time
+    } else {
+      times ??= merged.map(row => Date.parse(row.timestamp))
+      const index = insertionIndex(times, time)
+      merged.splice(index, 0, entry)
+      times.splice(index, 0, time)
+    }
   }
-  return trimEntries(merged, maxEntries)
+  return merged.length > maxEntries ? merged.slice(-maxEntries) : merged
 }

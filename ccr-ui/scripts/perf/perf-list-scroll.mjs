@@ -15,7 +15,7 @@
 // 运行：bun ./scripts/perf/perf-list-scroll.mjs --base-url http://127.0.0.1:4180 --runs 3
 import { parseArgs, percentiles, round, printJson, rsd, mean, stdev, launchPage } from './_lib.mjs'
 
-const ROW_TARGET = 500 // 日志流条目上限（src/composables/useMonitoringFeed.ts DEFAULT_MAX_ENTRIES）
+const ROW_TARGET = 500 // 日志流条目上限（src/features/monitoring/monitoring-types.ts DEFAULT_MAX_ENTRIES）
 const SCROLL_STEP_PX = 600 // 每次滚动固定距离
 const SCROLL_STEPS = 8
 const SCROLL_SETTLE_MS = 350

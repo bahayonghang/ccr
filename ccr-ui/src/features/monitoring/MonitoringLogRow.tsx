@@ -13,33 +13,35 @@ interface MonitoringLogRowProps {
 }
 
 export const MonitoringLogRow = memo(function MonitoringLogRow({ log, locale }: MonitoringLogRowProps) {
-  const html = useMemo(() => {
-    const redacted = redactLogText(log.message)
-    return DOMPurify.sanitize(renderer.renderLine(redacted))
-  }, [log.message])
+  const message = useMemo(() => redactLogText(log.message), [log.message])
+  // 普通文本交给 React 转义，只有含终端控制符的行才需要生成并净化 HTML。
+  const html = useMemo(() => message.includes('\u001b') || message.includes('\u009b')
+    ? renderer.renderLine(message)
+    : null, [message])
+  const messageClass = 'monitoring-message min-w-0 break-words leading-5 text-text-primary line-clamp-2'
 
   return (
     <div
       data-testid="monitoring-log-row"
-      className="grid grid-cols-[4.5rem_3.875rem_5.875rem_5.875rem_minmax(0,1fr)] gap-2 border-b border-border-default/25 px-3 py-2 last:border-b-0 hover:bg-bg-elevated/60"
+      className="monitoring-columns border-b border-border-default/25 last:border-b-0 hover:bg-bg-surface"
     >
-      <span className="tabular-nums text-text-muted">{formatTime(locale, log.timestamp)}</span>
+      <span className="tabular-nums text-text-secondary">{formatTime(locale, log.timestamp)}</span>
       <span>
         <span className={`rounded-full px-2 py-0.5 text-[0.625rem] font-bold uppercase ${getLevelClass(log.level)}`}>
           {log.level}
         </span>
       </span>
-      <span className="truncate text-text-muted" title={log.channel}>
+      <span className="truncate text-text-secondary" title={log.channel}>
         {log.channel}
       </span>
-      <span className="truncate text-text-muted" title={log.source}>
+      <span className="truncate text-text-secondary" title={log.source}>
         {log.source}
       </span>
-      <span
-        className="min-w-0 break-words leading-5 text-text-secondary line-clamp-2"
-        title={log.message}
-        dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }}
-      />
+      {html === null ? (
+        <span className={messageClass} title={message}>{message}</span>
+      ) : (
+        <span className={messageClass} title={message} dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(html) }} />
+      )}
     </div>
   )
 })

@@ -26,15 +26,23 @@ export function formatDateTime(locale: string, timestamp: string): string {
   }).format(date)
 }
 
+let clock: { locale: string; formatter: Intl.DateTimeFormat } | undefined
+
 export function formatTime(locale: string, timestamp: string): string {
-  const date = new Date(timestamp)
-  if (Number.isNaN(date.getTime())) return '--:--:--'
-  return new Intl.DateTimeFormat(locale, {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).format(date)
+  const time = Date.parse(timestamp)
+  if (Number.isNaN(time)) return '--:--:--'
+  if (clock?.locale !== locale) {
+    clock = {
+      locale,
+      formatter: new Intl.DateTimeFormat(locale, {
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit',
+        hour12: false,
+      }),
+    }
+  }
+  return clock.formatter.format(time)
 }
 
 export function getLevelClass(level: MonitoringLevel): string {

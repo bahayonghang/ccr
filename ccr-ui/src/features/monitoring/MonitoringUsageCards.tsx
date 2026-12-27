@@ -21,7 +21,7 @@ const UsageCard = memo(function UsageCard({ card }: { card: UsageMetricCard }) {
         <SIcon name={card.icon} size="w-4 h-4" className="text-text-muted" />
       </div>
       <p className="mt-2 text-xl font-semibold tabular-nums tracking-tight text-text-primary">{card.value}</p>
-      <p className="mt-1 min-h-5 text-xs leading-5 text-text-muted">{card.detail}</p>
+      {card.detail ? <p className="mt-1 min-h-5 text-xs leading-5 text-text-muted">{card.detail}</p> : null}
     </div>
   )
 })

@@ -41,6 +41,8 @@ export const isSensitiveLogKey = (key: string): boolean => {
 
 export const redactLogText = (input: string): string => {
   const trimmed = input.trim()
+  // 只有对象和数组进入结构化脱敏；纯文本不经 JSON 异常路径。
+  if (trimmed[0] !== '{' && trimmed[0] !== '[') return redactFreeText(input)
   try {
     const parsed: unknown = JSON.parse(trimmed)
     if (parsed && typeof parsed === 'object') {
@@ -152,27 +154,22 @@ const redactFreeText = (input: string): string => {
   return output
 }
 
+// 标头均为小写 ASCII 常量，输入仍按 Unicode 码点扫描。
 const startsWithIgnoreCase = (chars: string[], start: number, needle: string): boolean => {
-  const needleChars = Array.from(needle)
-  if (start + needleChars.length > chars.length) {
-    return false
+  if (start + needle.length > chars.length) return false
+  for (let index = 0; index < needle.length; index++) {
+    if (chars[start + index].toLowerCase() !== needle[index]) return false
   }
-  return needleChars.every((char, offset) => chars[start + offset].toLowerCase() === char.toLowerCase())
+  return true
 }
 
-const startsWithLiteral = (chars: string[], start: number, needle: string): boolean => {
-  const needleChars = Array.from(needle)
-  if (start + needleChars.length > chars.length) {
-    return false
-  }
-  return needleChars.every((char, offset) => chars[start + offset] === char)
-}
+const COOKIE_HEADERS = ['cookie:', 'set-cookie:']
 
 const matchCookieHeader = (
   chars: string[],
   start: number,
 ): { consumed: number, replacement: string } | null => {
-  for (const header of ['cookie:', 'set-cookie:']) {
+  for (const header of COOKIE_HEADERS) {
     if (!startsWithIgnoreCase(chars, start, header)) {
       continue
     }
@@ -259,7 +256,7 @@ const matchJwt = (
   if (start > 0 && /[A-Za-z0-9]/.test(chars[start - 1])) {
     return null
   }
-  if (!startsWithLiteral(chars, start, 'eyJ')) {
+  if (chars[start] !== 'e' || chars[start + 1] !== 'y' || chars[start + 2] !== 'J') {
     return null
   }
   const first = consumeJwtPart(chars, start)

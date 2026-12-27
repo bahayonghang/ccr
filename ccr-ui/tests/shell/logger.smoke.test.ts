@@ -31,6 +31,20 @@ describe('logger redaction and IPC limits', () => {
     vi.useRealTimers()
   })
 
+  it('keeps masking after non-ASCII text, in nested JSON and after malformed JSON prefixes', () => {
+    const secret = 'abcdefghijklmnop'
+    for (const value of [
+      `记录：sEt-COokie: ${secret}`,
+      `记录：CoOkie: ${secret}`,
+      `[broken BeArEr ${secret}`,
+      `  [{"token":"${secret}"}]`,
+      `  {"message":"Bearer ${secret}"}`,
+    ]) {
+      expect(redactLogText(value)).not.toContain(secret)
+    }
+    expect(redactLogText(' 记录：普通文本 ')).toBe(' 记录：普通文本 ')
+  })
+
   it('applies shared redaction vectors', () => {
     expect(vectors.length).toBeGreaterThan(0)
     for (const testCase of vectors) {
