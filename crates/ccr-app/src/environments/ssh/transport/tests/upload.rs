@@ -228,10 +228,8 @@ async fn peer(failure: &'static str) -> Peer {
         .public_key()
         .fingerprint(russh::keys::HashAlg::Sha256)
         .to_string();
-    let config = Arc::new(server::Config {
-        keys: vec![key],
-        ..Default::default()
-    });
+    let mut config = server::Config::default();
+    config.keys.push(key);
     let entered = Arc::new(Notify::new());
     let events = Arc::new(Mutex::new(Vec::new()));
     let tasks = Arc::new(Mutex::new(Vec::new()));
@@ -247,7 +245,7 @@ async fn peer(failure: &'static str) -> Peer {
     };
     let (client_stream, server_stream) = tokio::io::duplex(65536);
     let (server, handle) = tokio::join!(
-        server::run_stream(config, server_stream, peer),
+        server::run_stream(Arc::new(config), server_stream, peer),
         client::connect_stream(
             Arc::new(client::Config::default()),
             client_stream,

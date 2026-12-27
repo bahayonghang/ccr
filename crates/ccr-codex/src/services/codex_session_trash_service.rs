@@ -941,6 +941,7 @@ where
 
 fn collect_rollout_files(root: &Path) -> Vec<PathBuf> {
     WalkDir::new(root)
+        .max_open(10)
         .into_iter()
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.file_type().is_file())

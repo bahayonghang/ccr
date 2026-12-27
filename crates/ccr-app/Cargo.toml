@@ -11,11 +11,14 @@ description = "Framework-independent application orchestration for CCR desktop c
 test-fixtures = []
 
 [dependencies]
-keyring = "4.2"
-keyring-core = "1.0"
-zeroize = "1"
-russh = { version = "~0.65.1", default-features = false, features = ["ring", "rsa", "flate2"] }
-russh-sftp = { version = "4", default-features = false }
+keyring-core = "1.1.1"
+zeroize = "1.9.2"
+russh = { version = "~0.67.1", default-features = false, features = [
+    "ring", "flate2", "key-rsa", "key-ecdsa", "key-encryption",
+    "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm",
+    "kex-dh", "kex-ecdh", "kex-mlkem", "kex-mlkem-nistp", "hash-sha1",
+] }
+russh-sftp = { version = "4.0.0", default-features = false }
 base64 = { workspace = true }
 dirs = { workspace = true }
 tempfile = { workspace = true }
@@ -32,7 +35,7 @@ serde = { workspace = true }
 serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 serde_yaml = "=0.9.34"
 toml = "=1.2.3"
-walkdir = "=2.5.0"
+walkdir = "=3.1.1"
 async-channel = "2.5.0"
 tokio = { workspace = true }
 tokio-util = { workspace = true }
@@ -44,7 +47,14 @@ thiserror = { workspace = true }
 sysinfo = { version = "=0.40.5", default-features = false, features = ["system"] }
 
 [target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = "1.1.0"
 winreg = "=0.56.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "1.0.3", features = ["keychain"] }
+
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+zbus-secret-service-keyring-store = { version = "2.0.0", features = ["crypto-rust"] }
 
 [dev-dependencies]
 ccr-usage = { path = "../ccr-usage", features = ["test-fixtures"] }

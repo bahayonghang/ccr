@@ -1817,6 +1817,7 @@ impl CodexHistorySyncService {
 
 fn collect_rollout_files(root: &Path) -> Vec<PathBuf> {
     WalkDir::new(root)
+        .max_open(10)
         .into_iter()
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.file_type().is_file())
@@ -2980,7 +2981,7 @@ fn json_contains_key(value: &JsonValue, needle: &str) -> bool {
 
 fn compute_dir_size(path: &Path) -> Result<u64> {
     let mut total = 0u64;
-    for entry in WalkDir::new(path) {
+    for entry in WalkDir::new(path).max_open(10) {
         let entry = entry.map_err(|err| CcrError::IoError(err.into()))?;
         if entry.file_type().is_file() {
             total += entry

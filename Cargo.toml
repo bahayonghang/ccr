@@ -23,7 +23,7 @@ version = "8.0.0"
 
 [workspace.dependencies]
 # Async runtime
-tokio = { version = "1.53.1", features = [
+tokio = { version = "1.55.0", features = [
     "fs",
     "io-util",
     "macros",
@@ -36,17 +36,17 @@ tokio = { version = "1.53.1", features = [
 ] }
 
 # CLI
-clap = { version = "4.6.6", features = ["cargo", "derive"] }
+clap = { version = "4.6.10", features = ["cargo", "derive"] }
 
 # Error handling
-anyhow = "1.0.104"
-thiserror = "2.0.20"
+anyhow = "1.0.105"
+thiserror = "2.0.24"
 
 # HTTP client
 # Note: default-features = false disables rustls + aws-lc-rs (needs cmake/C build).
 # native-tls uses the OS TLS stack (SChannel on Windows), much faster to compile.
 # http2: 签到等外部请求通过 ALPN 协商 HTTP/2，贴近真实浏览器指纹（native-tls 已内置 alpn）。
-reqwest = { version = "0.13.4", default-features = false, features = [
+reqwest = { version = "0.13.5", default-features = false, features = [
     "json",
     "native-tls",
     "cookies",
@@ -56,13 +56,13 @@ reqwest = { version = "0.13.4", default-features = false, features = [
 
 # Serialization
 serde = { version = "1.0.230", features = ["derive"] }
-serde_json = "1.0.151"
-toml = "1.1.4"
+serde_json = "1.0.157"
+toml = "1.2.3"
 # TypeScript 绑定生成（仅 ccr-usage 的 ts feature 与 ccr-ui/src-tauri 使用，CLI 默认依赖图不含）
 ts-rs = "12.0.1"
 
 # Time
-chrono = { version = "0.4.45", features = ["serde"] }
+chrono = { version = "0.4.46", features = ["serde"] }
 chrono-tz = "0.10.4"
 iana-time-zone = "0.1.65"
 
@@ -72,30 +72,30 @@ tempfile = "3.27.0"
 
 # Database
 rusqlite = { version = "0.43.0", features = ["bundled", "functions"] }
-r2d2 = "0.8"
+r2d2 = "0.8.10"
 r2d2_sqlite = "0.38.0"
 
 # Logging
-tracing = "0.1.44"
+tracing = "0.1.45"
 
 # Identity & Crypto
-uuid = { version = "1.26.0", features = ["serde", "v4"] }
-aes-gcm = "0.11"
+uuid = { version = "1.30.0", features = ["serde", "v4"] }
+aes-gcm = "0.11.1"
 argon2 = "0.6.0"
-rand = "0.10.2"
-sha2 = "0.11.0"
+rand = "0.10.5"
+sha2 = "0.11.3"
 base64 = "0.23.1"
-blake3 = "1.8.7"
-rpassword = "7.5.4"
+blake3 = "1.8.9"
+rpassword = "8.0.0"
 
 # Extra utilities
-indexmap = { version = "2.14.1", features = ["serde"] }
+indexmap = { version = "2.15.0", features = ["serde"] }
 once_cell = "1.21.4"
-walkdir = "2.5"
+walkdir = "3.1.1"
 futures = "0.3.34"
 async-stream = "0.3.6"
-tokio-util = { version = "0.7.19", features = ["rt"] }
-open = "5.4.2"
+tokio-util = { version = "0.7.20", features = ["rt"] }
+open = "5.4.5"
 
 # Web framework
 axum = { version = "0.8.9", default-features = false, features = [
@@ -105,7 +105,7 @@ axum = { version = "0.8.9", default-features = false, features = [
     "tokio",
 ] }
 tower = { version = "0.5.3", default-features = false }
-tower-http = { version = "0.7.0", default-features = false, features = [
+tower-http = { version = "0.7.1", default-features = false, features = [
     "cors",
 ] }
 
@@ -115,10 +115,14 @@ debug = "line-tables-only"
 incremental = true
 codegen-units = 256
 
-[profile.dev.package."*"]
-opt-level = 1
-
-[profile.test]
+ [profile.dev.package."*"]
+ opt-level = 1
+ 
+ # Clap 派生的三级子命令在未优化时耗尽 Windows 主线程栈；test 继承此设置。
+ [profile.dev.package.ccr-cli]
+ opt-level = 1
+ 
+ [profile.test]
 inherits = "dev"
 
 [profile.test.package."*"]

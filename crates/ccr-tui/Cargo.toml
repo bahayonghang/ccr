@@ -27,7 +27,7 @@ serde_json = { workspace = true }
 termbg = "0.6.2"
 tokio = { workspace = true }
 tracing = { workspace = true }
-unicode-width = "0.2.2"
+unicode-width = "0.2.3"
 
 [dev-dependencies]
 ccr-cli = { path = "../ccr-cli", features = ["test-support"] }

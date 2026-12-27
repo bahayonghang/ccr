@@ -21,7 +21,7 @@ r2d2_sqlite = { workspace = true }
 # ═══════════════════════════════════════════════════════════
 serde = { workspace = true }
 serde_json = { workspace = true }
-serde_yaml = "0.9.33"
+serde_yaml = "0.9.34"
 
 # ═══════════════════════════════════════════════════════════
 # 📦 时间与标识

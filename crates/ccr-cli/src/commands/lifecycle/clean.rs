@@ -935,6 +935,7 @@ mod tests {
 
     fn legacy_full_walk_planfile_paths(root: &Path) -> Vec<PathBuf> {
         let mut paths = walkdir::WalkDir::new(root)
+            .max_open(10)
             .follow_links(false)
             .into_iter()
             .map(|entry| entry.unwrap())

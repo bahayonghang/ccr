@@ -178,11 +178,9 @@ impl client::Handler for Verifier {
     }
 }
 fn config(stored: Option<&SshKnownHost>) -> client::Config {
-    let mut config = client::Config {
-        keepalive_interval: Some(Duration::from_secs(15)),
-        keepalive_max: 3,
-        ..Default::default()
-    };
+    let mut config = client::Config::default();
+    config.keepalive_interval = Some(Duration::from_secs(15));
+    config.keepalive_max = 3;
     if let Some(stored) = stored {
         let algorithms = config
             .preferred

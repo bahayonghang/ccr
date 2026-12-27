@@ -1401,7 +1401,7 @@ impl SkillsService {
         let install_path = PathBuf::from(&installation.install_path);
         let mut entries = Vec::new();
 
-        for entry in WalkDir::new(&install_path) {
+        for entry in WalkDir::new(&install_path).max_open(10) {
             let Ok(entry) = entry else {
                 continue;
             };

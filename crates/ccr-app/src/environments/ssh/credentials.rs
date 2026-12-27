@@ -1,6 +1,6 @@
 //! Host-scoped secrets. No secret implements serialization or unmasked formatting.
 use super::Error;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 #[derive(Clone, Default)]
 pub struct Secret(zeroize::Zeroizing<String>);
@@ -46,6 +46,28 @@ impl AuthMethod {
         }
     }
 }
+
+// 在阻塞线程首次使用时初始化，不改写进程的默认凭据库。
+static NATIVE_STORE: LazyLock<Result<Arc<keyring_core::CredentialStore>, keyring_core::Error>> =
+    LazyLock::new(|| {
+        #[cfg(target_os = "macos")]
+        use apple_native_keyring_store::keychain::Store;
+        #[cfg(windows)]
+        use windows_native_keyring_store::Store;
+        #[cfg(all(
+            unix,
+            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
+        ))]
+        use zbus_secret_service_keyring_store::Store;
+
+        #[cfg(all(any(unix, windows), not(any(target_os = "ios", target_os = "android"))))]
+        {
+            Ok(Store::new()?)
+        }
+        #[cfg(not(all(any(unix, windows), not(any(target_os = "ios", target_os = "android")))))]
+        Err(keyring_core::Error::NoDefaultStore)
+    });
+
 #[derive(Clone, Default)]
 pub(super) struct Credentials(pub Option<Arc<keyring_core::CredentialStore>>);
 impl Credentials {
@@ -57,11 +79,15 @@ impl Credentials {
         let store = self.0.clone();
         let account = format!("{id}:ssh-secret");
         tokio::task::spawn_blocking(move || {
-            let entry = match store {
-                Some(store) => store.build("CCR SSH", &account, None),
-                None => keyring::Entry::new("CCR SSH", &account).map(|entry| entry.inner),
-            }
-            .map_err(|_| "ssh_credential_store_unavailable")?;
+            let store = match &store {
+                Some(store) => store,
+                None => NATIVE_STORE
+                    .as_ref()
+                    .map_err(|_| "ssh_credential_store_unavailable")?,
+            };
+            let entry = store
+                .build("CCR SSH", &account, None)
+                .map_err(|_| "ssh_credential_store_unavailable")?;
             work(entry)
         })
         .await

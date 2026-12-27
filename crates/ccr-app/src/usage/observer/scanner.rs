@@ -307,7 +307,7 @@ fn list_jsonl_files(
 ) -> Result<(Vec<PathBuf>, Vec<String>), Cancelled> {
     let mut files = Vec::new();
     let mut errors = Vec::new();
-    for entry in WalkDir::new(root).follow_links(false) {
+    for entry in WalkDir::new(root).max_open(10).follow_links(false) {
         if cancelled() {
             return Err(Cancelled);
         }

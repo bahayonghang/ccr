@@ -41,30 +41,30 @@ toml = { workspace = true }
 base64 = { workspace = true }
 blake3 = { workspace = true }
 colored = "3.1.1"
-comfy-table = "8.0.0"
-dialoguer = "0.12.0"
-filetime = "0.2.29"
+comfy-table = "8.0.1"
+dialoguer = "0.12.1"
+filetime = "0.2.30"
 futures = { workspace = true }
-fs4 = "1.1.0"
+fs4 = "1.1.1"
 indexmap = { workspace = true }
 once_cell = { workspace = true }
 rayon = "1.12.0"
 reqwest_dav = { version = "0.4.0", default-features = false, features = ["native-tls"] }
 rpassword = { workspace = true }
 tracing = { workspace = true }
-tracing-appender = "0.2.5"
-tracing-log = "0.2"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
+tracing-appender = "0.2.6"
+tracing-log = "0.2.0"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
 ts-rs = { workspace = true, optional = true, features = ["no-serde-warnings"] }
 tokio-util = { workspace = true }
 uuid = { workspace = true }
 walkdir = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
-libc = "0.2.189"
+libc = "0.2.192"
 urlencoding = "2.1.3"
-sysinfo = { version = "0.40.3", default-features = false, features = ["system"] }
-unicode-width = "0.2.2"
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+unicode-width = "0.2.3"
 
 [dev-dependencies]
 ccr-config = { path = "../ccr-config", features = ["test-support"] }

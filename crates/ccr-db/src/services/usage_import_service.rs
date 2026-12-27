@@ -190,6 +190,7 @@ impl UsageImportService {
         }
 
         Ok(WalkDir::new(&projects_dir)
+            .max_open(10)
             .into_iter()
             .filter_map(|entry| entry.ok())
             .filter(|entry| match platform {

@@ -450,6 +450,7 @@ fn atomic_write(final_path: &Path, data: &[u8]) -> VersioningResult<()> {
 fn collect_text_files(base: &Path) -> BTreeMap<String, String> {
     let mut files = BTreeMap::new();
     for entry in walkdir::WalkDir::new(base)
+        .max_open(10)
         .follow_links(false)
         .into_iter()
         .filter_entry(|e| {

@@ -56,17 +56,15 @@ async fn all_methods_use_mock_store_keep_secrets_out_of_sql_and_clear_on_delete(
                 );
             }
         }
+        // 直接按已有凭据的键读取，避免读写同时改名后旧密码失联。
+        let store = owner.credentials.0.as_ref().unwrap();
+        let entry = store
+            .build("CCR SSH", &format!("{}:ssh-secret", host.id), None)
+            .unwrap();
         if method != AuthMethod::Agent {
-            assert_eq!(
-                owner
-                    .credentials
-                    .get(&host.id)
-                    .await
-                    .unwrap()
-                    .unwrap()
-                    .expose(),
-                "fixture-only-secret"
-            );
+            assert_eq!(entry.get_password().unwrap(), "fixture-only-secret");
+            let saved = owner.credentials.get(&host.id).await.unwrap().unwrap();
+            assert_eq!(saved.expose(), "fixture-only-secret");
         }
         owner.delete_host(&host.id).await.unwrap();
         assert!(owner.credentials.get(&host.id).await.unwrap().is_none());
