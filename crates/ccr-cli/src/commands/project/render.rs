@@ -622,7 +622,7 @@ mod tests {
             workflow: WorkflowEngine::MiniTrellis,
             mode: WorkflowInitMode::Fresh,
             developer: "Ada Lovelace".to_string(),
-            platforms: WorkflowPlatform::MINI_TRELLIS_PLATFORMS.to_vec(),
+            platforms: WorkflowPlatform::DEFAULT_PLATFORMS.to_vec(),
             auto_yes: false,
         };
         let fresh_git = GitRepoOutcome::ExistingRoot;
@@ -660,8 +660,8 @@ mod tests {
             "已初始化",
             "mini-trellis（首次初始化）",
             "宿主平台",
-            "4 项启用",
-            "Claude Code, Codex, Cursor, Oh My Pi",
+            "2 项启用",
+            "Claude Code, Codex",
             "开发者",
             "已设置",
             "Ada Lovelace",
@@ -682,7 +682,7 @@ mod tests {
             workflow: WorkflowEngine::Trellis,
             mode: WorkflowInitMode::Reinit,
             developer: "Grace Hopper".to_string(),
-            platforms: WorkflowPlatform::TRELLIS_PLATFORMS.to_vec(),
+            platforms: WorkflowPlatform::DEFAULT_PLATFORMS.to_vec(),
             auto_yes: true,
         };
         let parent_git = GitRepoOutcome::ParentWorktree {
@@ -709,7 +709,7 @@ mod tests {
         for expected in [
             "复用父仓库 /repo/parent（跳过嵌套 git init）",
             "trellis（幂等更新）",
-            "5 项启用",
+            "2 项启用",
             "保留现有 ref/ 目录内容",
             "跳过",
             "已包含全部项目忽略规则，跳过写入",

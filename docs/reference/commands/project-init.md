@@ -12,10 +12,10 @@ ccr project init
 ccr project init --workflow mini-trellis
 ccr project init --workflow trellis
 
-# 非交互默认兼容模式：默认采用 trellis 全部 5 项平台 + git config user.name
+# 非交互：使用 trellis，只初始化 Claude Code 和 Codex，用户名取自 Git
 ccr -y project init
 
-# 非交互初始化 mini-trellis：启用全部 4 项平台 + git config user.name
+# 改用 mini-trellis，默认平台和用户名来源不变
 ccr -y project init --workflow mini-trellis
 ```
 
@@ -28,7 +28,8 @@ ccr -y project init --workflow mini-trellis
 | 定位 | 轻量规格、研究笔记与跨会话记忆层 | 任务驱动的完整多阶段工作流 |
 | 下游可执行文件 | `mini-trellis` | `trellis` |
 | 默认触发方式 | 交互式向导首项默认高亮推荐 | `ccr -y project init` 未传 `--workflow` 时默认采用（向后兼容） |
-| 支持的宿主平台 | **4 项**：Claude Code（`--claude`）、Codex（`--codex`）、Cursor（`--cursor`）、Oh My Pi（`--omp`），**不含 Grok** | **5 项**：Claude Code（`--claude`）、Codex（`--codex`）、Cursor（`--cursor`）、Oh My Pi（`--omp`）、Grok（`--grok`） |
+| 默认平台 | Claude Code、Codex | Claude Code、Codex |
+| 交互可选平台 | Cursor、Oh My Pi、OpenCode、Pi Agent、Kiro、Antigravity | 左侧全部可选平台，另有 Grok、Gemini CLI、GitHub Copilot |
 | 最低产物校验 | `.trellis/.mini-trellis-manifest.json`、`.trellis/scripts/add_session.py`，以及含 `Managed by mini-trellis.` 的 `AGENTS.md` | `.trellis/workflow.md` 与 `.trellis/scripts/task.py` |
 | 收尾 `下一步` 建议 | `mini-trellis doctor` 与 `mini-trellis mem recall "project init"` | `trellis doctor` 与 `ccr project init --help` |
 
@@ -61,10 +62,10 @@ CCR 先在当前目录运行 `git rev-parse --show-toplevel`：
 
 - **交互模式**：
   - 未传 `--workflow` 时显示单选菜单，默认高亮推荐第 1 项 `mini-trellis`；已传 `--workflow` 时直接采用指定引擎。
-  - 目标引擎确定后立即校验是否存在跨引擎冲突；无冲突再显示对应引擎的宿主平台复选菜单（`trellis` 5 项、`mini-trellis` 4 项，默认全部勾选）。全部取消勾选时会提示警告并重新显示菜单，不会启动下游 CLI。
+  - 通过跨引擎冲突检查后，平台菜单只预选 **Claude Code 和 Codex**。按空格勾选或取消任意平台，按回车确认。至少保留一项，否则会提示并重新显示菜单，不会启动下游 CLI。
   - 提示手动输入非空的开发者用户名（不读取或预填 `git config user.name`，避免在终端回显或默认写入 Git 真实姓名）；空白输入会提示警告并重问。
 - **非交互模式（`-y` / `--yes`）**：
-  - 不显示任何交互菜单；未传 `--workflow` 时默认采用 `trellis`，并启用目标引擎支持的全部平台（`trellis` 5 项或 `mini-trellis` 4 项）。
+  - 跳过菜单，未传 `--workflow` 时使用 `trellis`。两个引擎都只启用 Claude Code 和 Codex。需要增减平台时，请去掉 `-y`。
   - 开发者用户名严格读取自当前目录 `git config user.name`；若该命令无法启动、退出非零或输出为空白，命令会在调用下游 CLI 前直接失败并提示配置 `git config user.name` 或去掉 `-y` 手动输入。
 
 采集完成后，终端会打印 `工作流引擎`、`宿主平台` 与 `开发者` 三行确认摘要。
@@ -74,11 +75,12 @@ CCR 先在当前目录运行 `git rev-parse --show-toplevel`：
 CCR 使用当前终端标准流继承（`Stdio::inherit()`）启动下游 CLI，并在子进程输出前后打印视觉边界行（彩色/普通 TTY 使用 `┌─` / `└─` 边框，非 TTY 管道与 `TERM=dumb` 自动降级为 `---` 纯文本分隔线）：
 
 ```bash
-# 选择 trellis 时（仅 -y 模式末尾附加 --yes）
-trellis init -u <开发者用户名> --claude --codex --cursor --omp --grok [--yes]
+# 保留默认选择（仅 -y 模式末尾附加 --yes）
+trellis init -u <开发者用户名> --claude --codex [--yes]
+mini-trellis init -u <开发者用户名> --claude --codex [--yes]
 
-# 选择 mini-trellis 时（不含 --grok；仅 -y 模式末尾附加 --yes）
-mini-trellis init -u <开发者用户名> --claude --codex --cursor --omp [--yes]
+# 交互示例：取消两个默认项，只选择 OpenCode 和 Gemini CLI
+trellis init -u <开发者用户名> --opencode --gemini
 ```
 
 交互模式下取消某项平台时，对应开关被省略，保留的开关严格按菜单顺序排列；未带 `--yes` 时下游 CLI 仍可能按自身逻辑询问附加项（例如 `trellis` 的 `statusLine` 或远程模板）。CCR **绝不传递 `-s` / `--skip-existing`**，确保同引擎重复运行走下游重初始化逻辑。

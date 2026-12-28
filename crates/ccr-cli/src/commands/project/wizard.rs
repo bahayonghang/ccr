@@ -154,7 +154,7 @@ pub(crate) fn resolve_workflow_request_with(
             workflow: engine,
             mode,
             developer: read_git_user_name(git, root)?,
-            platforms: engine.supported_platforms().to_vec(),
+            platforms: WorkflowPlatform::DEFAULT_PLATFORMS.to_vec(),
             auto_yes: true,
         });
     }
@@ -204,7 +204,10 @@ fn prompt_platforms_with(
         .copied()
         .map(WorkflowPlatform::menu_label)
         .collect::<Vec<_>>();
-    let defaults = vec![true; supported.len()];
+    let defaults = supported
+        .iter()
+        .map(|platform| WorkflowPlatform::DEFAULT_PLATFORMS.contains(platform))
+        .collect::<Vec<_>>();
     let prompt = if prompter.is_dumb() {
         PLATFORM_PROMPT_DUMB
     } else {
@@ -386,7 +389,7 @@ mod tests {
         let git = write_fake_git(temp.path(), Some("  Ada Lovelace  "));
         let mut prompter = ScriptedPrompter {
             workflow_choices: VecDeque::from([0]),
-            platform_choices: VecDeque::from([vec![0, 1, 2, 3]]),
+            platform_choices: VecDeque::from([vec![0, 1]]),
             // 即使 git config user.name 存在，也不应预填，直接回车必须提示告警并要求手动输入
             developer_inputs: VecDeque::from([String::new(), "  lyh  ".to_string()]),
             ..Default::default()
@@ -400,7 +403,7 @@ mod tests {
         assert!(prompter.observed_workflow_items[0][0].starts_with("mini-trellis"));
         assert!(prompter.observed_workflow_items[0][1].starts_with("trellis"));
 
-        // mini-trellis 宿主平台菜单默认全选 4 项带开关标签的平台，不含 Grok
+        // 可选平台不随默认项一起启用。
         assert!(prompter.observed_workflow_prompts[0].contains("方向键移动"));
         assert!(prompter.observed_workflow_prompts[0].contains("回车确认"));
         assert!(prompter.observed_platform_prompts[0].contains("空格勾选"));
@@ -412,11 +415,15 @@ mod tests {
                 "Codex (--codex)",
                 "Cursor (--cursor)",
                 "Oh My Pi (--omp)",
+                "OpenCode (--opencode)",
+                "Pi Agent (--pi)",
+                "Kiro (--kiro)",
+                "Antigravity (--antigravity)",
             ]]
         );
         assert_eq!(
             prompter.observed_platform_defaults,
-            vec![vec![true, true, true, true]]
+            vec![vec![true, true, false, false, false, false, false, false]]
         );
         assert_eq!(
             prompter.observed_developer_prompts,
@@ -428,12 +435,7 @@ mod tests {
         assert_eq!(req.developer, "lyh");
         assert_eq!(
             req.platforms,
-            vec![
-                WorkflowPlatform::Claude,
-                WorkflowPlatform::Codex,
-                WorkflowPlatform::Cursor,
-                WorkflowPlatform::Omp,
-            ]
+            vec![WorkflowPlatform::Claude, WorkflowPlatform::Codex]
         );
         assert!(!req.auto_yes);
     }
@@ -457,7 +459,7 @@ mod tests {
         assert_eq!(req.developer, "Ada Lovelace");
         assert_eq!(
             req.platforms,
-            WorkflowPlatform::MINI_TRELLIS_PLATFORMS.to_vec()
+            vec![WorkflowPlatform::Claude, WorkflowPlatform::Codex]
         );
         assert!(req.auto_yes);
         assert!(prompter.observed_workflow_prompts.is_empty());
@@ -470,7 +472,7 @@ mod tests {
         let temp = tempdir().unwrap();
         let git = write_fake_git(temp.path(), None);
         let mut prompter = ScriptedPrompter {
-            platform_choices: VecDeque::from([vec![], vec![4, 0]]),
+            platform_choices: VecDeque::from([vec![], vec![9, 4]]),
             developer_inputs: VecDeque::from([
                 String::new(),
                 "   ".to_string(),
@@ -498,9 +500,19 @@ mod tests {
                 "Codex (--codex)",
                 "Cursor (--cursor)",
                 "Oh My Pi (--omp)",
+                "OpenCode (--opencode)",
+                "Pi Agent (--pi)",
+                "Kiro (--kiro)",
+                "Antigravity (--antigravity)",
                 "Grok (--grok)",
+                "Gemini CLI (--gemini)",
+                "GitHub Copilot (--copilot)",
             ]
         );
+        for defaults in &prompter.observed_platform_defaults {
+            assert_eq!(&defaults[..2], &[true, true]);
+            assert!(defaults[2..].iter().all(|checked| !checked));
+        }
         assert_eq!(
             prompter.observed_developer_prompts,
             vec![DEVELOPER_PROMPT, DEVELOPER_PROMPT, DEVELOPER_PROMPT]
@@ -517,7 +529,11 @@ mod tests {
         assert_eq!(req.developer, "Grace Hopper");
         assert_eq!(
             req.platforms,
-            vec![WorkflowPlatform::Grok, WorkflowPlatform::Claude]
+            vec![WorkflowPlatform::Gemini, WorkflowPlatform::OpenCode]
+        );
+        assert_eq!(
+            super::super::workflow::build_workflow_init_args(&req).unwrap(),
+            ["init", "-u", "Grace Hopper", "--opencode", "--gemini"]
         );
     }
 

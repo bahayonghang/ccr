@@ -112,9 +112,10 @@ Codex Auth plaintext import must return the service error after printing its fai
 - Default engine policy:
   - Interactive (`!auto_yes`, `--workflow` omitted): `Select` menu ordered `[MiniTrellis, Trellis]`, highlighting index `0` (`mini-trellis`) by default; explicit `--workflow` skips this prompt.
   - Non-interactive (`-y` / `--yes`, `--workflow` omitted): defaults to `WorkflowEngine::Trellis` for backward compatibility; `--workflow mini-trellis` selects `MiniTrellis`.
-- Host platform matrix (menu order, default all checked in interactive mode, all passed in `-y` mode):
-  - `trellis` (5 items): Claude Code (`--claude`), Codex (`--codex`), Cursor (`--cursor`), Oh My Pi (`--omp`), Grok (`--grok`).
-  - `mini-trellis` (4 items): Claude Code (`--claude`), Codex (`--codex`), Cursor (`--cursor`), Oh My Pi (`--omp`) — excludes unsupported `--grok`.
+- Host platform matrix in menu order (user requirement, 2026-12-28; platform switches checked against both engines' `init --help`):
+  - `WorkflowPlatform::DEFAULT_PLATFORMS` defines both the initial checkmarks and the entire `-y` selection: Claude Code (`--claude`) and Codex (`--codex`). Interactive users can deselect either or both, provided at least one platform remains selected.
+  - Both engines also offer Cursor (`--cursor`), Oh My Pi (`--omp`), OpenCode (`--opencode`), Pi Agent (`--pi`), Kiro (`--kiro`), and Antigravity (`--antigravity`), unchecked.
+  - Only `trellis` additionally offers Grok (`--grok`), Gemini CLI (`--gemini`), and GitHub Copilot (`--copilot`), unchecked.
   - Downstream invocation: `<trellis|mini-trellis> init -u <developer> <selected-flags-in-order...> [--yes]`. Append `--yes` last only when `auto_yes` is true; never pass `-s` / `--skip-existing`.
 - Workspace fingerprint markers (`Uninitialized`, `Trellis`, `MiniTrellis`, `Mixed`):
   - `TrellisMarkers` (5 items, any match): `.trellis/workflow.md`, `.trellis/scripts/task.py`, `.trellis/.template-hashes.json`, `.trellis/.version`, or `AGENTS.md` containing `Managed by Trellis.` strictly inside a closed `<!-- TRELLIS:START -->...<!-- TRELLIS:END -->` managed block.
@@ -132,7 +133,7 @@ Codex Auth plaintext import must return the service error after printing its fai
   2. `[2/4] 配置工作流与宿主平台`:
      - Immediately reject `WorkspaceState::Mixed` (`ensure_not_mixed_workspace`) with `ValidationError` (90) before any prompt or `git config user.name` call.
      - Interactive mode resolves the engine (`--workflow` or `Select` defaulting to `mini-trellis`), validates `validate_markers_for_target` (stopping before platform/username prompts on cross-engine conflict), shows `MultiSelect` for that engine's platforms (re-prompting with warning on empty selection), prompts `Input` for a non-empty developer username without probing or prefilling `git config user.name` (blank/whitespace input warns and re-prompts), and prints `工作流引擎`, `宿主平台`, and `开发者` confirmation lines.
-     - `-y` mode resolves the engine (`explicit.unwrap_or(Trellis)`), validates `validate_markers_for_target`, strictly reads `git config user.name` with the resolved Git binary (`ExternalCommandError` on spawn failure, `ValidationError` (90) on non-zero exit or blank stdout), selects all supported platforms for that engine (`5` for `trellis`, `4` for `mini-trellis`), and prints confirmation lines.
+     - `-y` mode resolves the engine (`explicit.unwrap_or(Trellis)`), validates `validate_markers_for_target`, strictly reads `git config user.name` with the resolved Git binary (`ExternalCommandError` on spawn failure, `ValidationError` (90) on non-zero exit or blank stdout), selects only the default platforms, and prints confirmation lines.
      - Same-engine markers classify the run as `WorkflowInitMode::Reinit` (`幂等更新`); `Uninitialized` classifies as `WorkflowInitMode::Fresh` (`首次初始化`).
   3. `[3/4] 执行 <trellis|mini-trellis> 初始化`: resolve the selected engine binary on `PATH`, wrap inherited `stdin`/`stdout`/`stderr` output between start/end boundary lines (`┌─ 外部工具输出 (<cmd>) ──...` / `└─ 外部工具执行完毕 ──...` on non-dumb TTY; `--- 开始执行 <cmd> ---` / `--- <cmd> 执行结束 ---` when captured or `TERM=dumb`), and require both exit code `0` and the engine's minimum postcondition before continuing.
   4. `[4/4] 准备 ref/ 目录与 .gitignore 忽略规则`: keep an existing `ref/` directory, fail with `FileIoError` (51) if `ref` is a file/non-directory without touching `.gitignore`, or create a missing `ref/` directory (even when `.gitignore` is already complete). Merge only missing rules from the fixed eight-rule list while preserving existing text and LF/CRLF line endings, skipping the write when unchanged and using `AtomicWriter` when updated.
@@ -162,8 +163,8 @@ Codex Auth plaintext import must return the service error after printing its fai
 
 ### 5. Good/Base/Bad Cases
 
-- Good: interactive `ccr project init` defaults to `mini-trellis` (4 platforms without Grok), prompts for manual developer input without prefilling `git config user.name`, wraps `mini-trellis init` output, validates manifest + `add_session.py` + managed `AGENTS.md`, creates `ref/`, atomically merges the 8 ignore rules, and prints the 6-row summary card plus `mini-trellis doctor` next steps.
-- Good: `ccr -y project init` preserves backward compatibility with `trellis`, `git config user.name`, all 5 flags, and trailing `--yes`; `ccr -y project init --workflow mini-trellis` runs `mini-trellis` with its 4 flags and `--yes`.
+- Good: interactive `ccr project init` defaults to `mini-trellis`, prompts for manual developer input without prefilling `git config user.name`, wraps `mini-trellis init` output, validates manifest + `add_session.py` + managed `AGENTS.md`, creates `ref/`, atomically merges the 8 ignore rules, and prints the 6-row summary card plus `mini-trellis doctor` next steps.
+- Good: `ccr -y project init` and `ccr -y project init --workflow mini-trellis` both pass `init -u <git user.name> --claude --codex --yes` to their respective engines.
 - Good: running `--workflow trellis` (or bare `-y`) inside an existing `mini-trellis` repo fails preflight with exit code 90 and `mini-trellis uninstall` guidance before `trellis init` can silently corrupt `AGENTS.md` and hooks.
 - Good: a monorepo child reports the parent Git root, skips nested `git init`, and scopes workflow files, `ref/`, and `.gitignore` to the child directory.
 - Base: rerunning the same engine marks the summary row as `幂等更新`, omits `-s`, keeps `ref/` contents, leaves a complete `.gitignore` byte-for-byte unchanged, and renders zero ANSI escapes under pipes, `NO_COLOR=1`, or `TERM=dumb` (ASCII borders).
@@ -173,12 +174,12 @@ Codex Auth plaintext import must return the service error after printing its fai
 
 ### 6. Tests Required
 
-- `cargo test -p ccr-cli commands::project -- --skip export_bindings --test-threads=1`
-  - Assert dual-engine defaults, argv ordering (`5` vs `4` platforms, middle-flag removal, trailing `--yes`, no `--grok` for `mini-trellis`, no `-s`), four-state workspace fingerprint detection and conflict hints, engine-specific minimum postconditions, `.gitignore` eight-rule idempotent merging (LF/CRLF, legacy four-rule and seven-rule upgrade), and capability-aware rendering (`NO_COLOR`, captured pipe, `TERM=dumb` ASCII table, `...` truncation, zero ANSI).
-- `cargo test -p ccr --test commands project_init -- --skip export_bindings --test-threads=1`
-  - Assert end-to-end stage order, cwd isolation, parent-worktree reuse, `-y` default `trellis` (5 flags) and `--workflow mini-trellis` (4 flags), cross-engine & mixed preflight exit-90 blocks, missing binary (75) and missing postcondition (90) boundaries, `ref/` preservation/conflict (51), `.gitignore` mtime preservation when complete, summary card & engine-specific next steps, failure-tail suppression, and pipe/`NO_COLOR`/`TERM=dumb` degradation.
-- `cargo test -p ccr --test commands help -- --skip export_bindings --test-threads=1`
-  - Assert `ccr project init --help` and `ccr help project init` parity, `--workflow` values (`trellis`, `mini-trellis`), interactive vs `-y` defaults, 5 vs 4 platform sets (Grok exclusion for `mini-trellis`), the 8 fixed `.gitignore` rules, and `ccr init` separation.
+- `cargo test -p ccr-cli commands::project -- --skip export_bindings`
+  - Assert both menus preselect only Claude Code and Codex, explicit selections replace defaults, argv follows menu order (trailing `--yes`, no Trellis-only flags for `mini-trellis`, no `-s`), four-state workspace fingerprint detection and conflict hints, engine-specific minimum postconditions, `.gitignore` eight-rule idempotent merging (LF/CRLF, legacy four-rule and seven-rule upgrade), and capability-aware rendering (`NO_COLOR`, captured pipe, `TERM=dumb` ASCII table, `...` truncation, zero ANSI).
+- `cargo test -p ccr --test commands project_init -- --skip export_bindings`
+  - Assert end-to-end stage order, cwd isolation, parent-worktree reuse, exact `-y` arguments and two-platform summaries for both engines, cross-engine & mixed preflight exit-90 blocks, missing binary (75) and missing postcondition (90) boundaries, `ref/` preservation/conflict (51), `.gitignore` mtime preservation when complete, summary card & engine-specific next steps, failure-tail suppression, and pipe/`NO_COLOR`/`TERM=dumb` degradation.
+- `cargo test -p ccr --test commands help -- --skip export_bindings`
+  - Assert `ccr project init --help` and `ccr help project init` parity, `--workflow` values (`trellis`, `mini-trellis`), interactive vs `-y` defaults, shared and engine-specific options, the 8 fixed `.gitignore` rules, and `ccr init` separation.
 - Run `cd docs && bun run audit && bun run build` (or `just docs-check`), `just version-check`, `just fmt-check`, and `just lint-strict`.
 
 ### 7. Wrong vs Correct
@@ -201,7 +202,7 @@ Checking only `.git` creates nested repositories in subdirectories. Skipping fin
 
 ```rust
 let (git, git_outcome) = ensure_git_repository(&root)?;          // detects parent worktrees
-let request = resolve_workflow_request(auto_yes, workflow, &git, &root)?; // fingerprint guard + 5/4 platforms
+let request = resolve_workflow_request(auto_yes, workflow, &git, &root)?; // fingerprint guard + platform selection
 run_workflow_init(&root, &request, stdout_caps)?;                // bounded TTY output + engine postcondition
 let ref_outcome = ensure_ref_dir(&root)?;                        // keep directory, reject file
 let gitignore_outcome = ensure_project_gitignore(&root)?;        // 8-rule merge + no-op + AtomicWriter

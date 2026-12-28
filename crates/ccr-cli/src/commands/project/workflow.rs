@@ -13,15 +13,12 @@ const MANAGED_BLOCK_END: &str = "<!-- TRELLIS:END -->";
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkflowEngine {
     /// Full task-driven multi-stage Trellis workflow.
-    #[value(
-        name = "trellis",
-        help = "任务驱动的完整多阶段工作流（支持 5 项平台，含 Grok；-y 默认兼容）"
-    )]
+    #[value(name = "trellis", help = "任务驱动的完整多阶段工作流（-y 默认）")]
     Trellis,
     /// Lightweight spec, research, and cross-session memory layer.
     #[value(
         name = "mini-trellis",
-        help = "轻量规格、研究笔记与跨会话记忆层（支持 4 项平台，不含 Grok；交互默认推荐）"
+        help = "轻量规格、研究笔记与跨会话记忆层（交互默认推荐）"
     )]
     MiniTrellis,
 }
@@ -72,20 +69,42 @@ pub(crate) enum WorkflowPlatform {
     Codex,
     Cursor,
     Omp,
+    OpenCode,
+    Pi,
+    Kiro,
+    Antigravity,
     Grok,
+    Gemini,
+    Copilot,
 }
 
 impl WorkflowPlatform {
-    pub(crate) const TRELLIS_PLATFORMS: [Self; 5] = [
+    pub(crate) const DEFAULT_PLATFORMS: [Self; 2] = [Self::Claude, Self::Codex];
+
+    pub(crate) const TRELLIS_PLATFORMS: [Self; 11] = [
         Self::Claude,
         Self::Codex,
         Self::Cursor,
         Self::Omp,
+        Self::OpenCode,
+        Self::Pi,
+        Self::Kiro,
+        Self::Antigravity,
         Self::Grok,
+        Self::Gemini,
+        Self::Copilot,
     ];
 
-    pub(crate) const MINI_TRELLIS_PLATFORMS: [Self; 4] =
-        [Self::Claude, Self::Codex, Self::Cursor, Self::Omp];
+    pub(crate) const MINI_TRELLIS_PLATFORMS: [Self; 8] = [
+        Self::Claude,
+        Self::Codex,
+        Self::Cursor,
+        Self::Omp,
+        Self::OpenCode,
+        Self::Pi,
+        Self::Kiro,
+        Self::Antigravity,
+    ];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
@@ -93,7 +112,13 @@ impl WorkflowPlatform {
             Self::Codex => "Codex",
             Self::Cursor => "Cursor",
             Self::Omp => "Oh My Pi",
+            Self::OpenCode => "OpenCode",
+            Self::Pi => "Pi Agent",
+            Self::Kiro => "Kiro",
+            Self::Antigravity => "Antigravity",
             Self::Grok => "Grok",
+            Self::Gemini => "Gemini CLI",
+            Self::Copilot => "GitHub Copilot",
         }
     }
 
@@ -103,7 +128,13 @@ impl WorkflowPlatform {
             Self::Codex => "--codex",
             Self::Cursor => "--cursor",
             Self::Omp => "--omp",
+            Self::OpenCode => "--opencode",
+            Self::Pi => "--pi",
+            Self::Kiro => "--kiro",
+            Self::Antigravity => "--antigravity",
             Self::Grok => "--grok",
+            Self::Gemini => "--gemini",
+            Self::Copilot => "--copilot",
         }
     }
 
@@ -113,7 +144,13 @@ impl WorkflowPlatform {
             Self::Codex => "Codex (--codex)",
             Self::Cursor => "Cursor (--cursor)",
             Self::Omp => "Oh My Pi (--omp)",
+            Self::OpenCode => "OpenCode (--opencode)",
+            Self::Pi => "Pi Agent (--pi)",
+            Self::Kiro => "Kiro (--kiro)",
+            Self::Antigravity => "Antigravity (--antigravity)",
             Self::Grok => "Grok (--grok)",
+            Self::Gemini => "Gemini CLI (--gemini)",
+            Self::Copilot => "GitHub Copilot (--copilot)",
         }
     }
 }
@@ -294,13 +331,13 @@ mod tests {
     }
 
     #[test]
-    fn mini_trellis_args_include_four_platforms_without_grok_or_skip_existing() {
+    fn mini_trellis_args_include_selected_platforms_in_menu_order() {
         let request = WorkflowInitRequest {
             workflow: WorkflowEngine::MiniTrellis,
             mode: WorkflowInitMode::Fresh,
             developer: "  Ada Lovelace  ".to_string(),
             platforms: WorkflowEngine::MiniTrellis.supported_platforms().to_vec(),
-            auto_yes: true,
+            auto_yes: false,
         };
 
         let args = build_workflow_init_args(&request).unwrap();
@@ -314,7 +351,10 @@ mod tests {
                 "--codex",
                 "--cursor",
                 "--omp",
-                "--yes",
+                "--opencode",
+                "--pi",
+                "--kiro",
+                "--antigravity",
             ]
         );
         assert!(

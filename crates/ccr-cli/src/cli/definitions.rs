@@ -206,8 +206,8 @@ pub enum Commands {
 
     /// 初始化当前项目的 Git、工作流引擎（Trellis / mini-trellis）、Agent 忽略规则和本地 ref/
     ///
-    /// 交互模式默认推荐 mini-trellis（4 项平台，不含 Grok），也可选 trellis（5 项平台，含 Grok）。
-    /// `ccr -y project init` 默认兼容 trellis 五项与 git config user.name；也可传 `--workflow mini-trellis`。
+    /// 默认只初始化 Claude Code 和 Codex。交互模式推荐 mini-trellis，可按需增减平台。
+    /// `ccr -y project init` 默认使用 trellis 和 git config user.name；也可传 `--workflow mini-trellis`。
     /// 示例: ccr project init
     ///       ccr project init --workflow mini-trellis
     ///       ccr -y project init

@@ -7,8 +7,7 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 const GIT_USER: &str = "fake-git-user";
-const TRELLIS_ARGS: &str = "|init -u fake-git-user --claude --codex --cursor --omp --grok --yes";
-const MINI_TRELLIS_ARGS: &str = "|init -u fake-git-user --claude --codex --cursor --omp --yes";
+const DEFAULT_INIT_ARGS: &str = "|init -u fake-git-user --claude --codex --yes";
 const GITIGNORE_RULES: &str =
     ".agents/\n.claude/\n.codex/\n.cursor/\n.omp/\n.grok/\nref/\nskills-lock.json\n";
 const SKIP_GITIGNORE_WRITE: &str = ".gitignore 已包含全部项目忽略规则，跳过写入";
@@ -151,7 +150,7 @@ fn initializes_new_repository_then_trellis_and_gitignore() {
     assert!(calls[1].ends_with("|init"));
     assert!(calls[2].ends_with("|config user.name"));
     assert!(calls[3].starts_with("trellis|"));
-    assert!(calls[3].ends_with(TRELLIS_ARGS));
+    assert!(calls[3].ends_with(DEFAULT_INIT_ARGS));
     assert_calls_run_in(&calls, &fixture.project);
     assert_eq!(
         fs::read_to_string(fixture.project.join(".gitignore")).unwrap(),
@@ -207,7 +206,7 @@ fn preserves_parent_repository_boundary_but_initializes_current_directory() {
 }
 
 #[test]
-fn auto_yes_uses_git_user_and_five_platforms() {
+fn auto_yes_uses_git_user_and_only_claude_and_codex() {
     let fixture = ProjectInitFixture::new();
     fixture.install_tools();
 
@@ -223,7 +222,7 @@ fn auto_yes_uses_git_user_and_five_platforms() {
     assert_eq!(calls.len(), 3, "calls: {calls:?}");
     assert!(calls[0].ends_with("|rev-parse --show-toplevel"));
     assert!(calls[1].ends_with("|config user.name"));
-    assert!(calls[2].ends_with(TRELLIS_ARGS));
+    assert!(calls[2].ends_with(DEFAULT_INIT_ARGS));
     assert!(
         calls
             .iter()
@@ -569,7 +568,7 @@ fn gitignore_read_failure_reports_file_stage_after_trellis() {
 }
 
 #[test]
-fn auto_yes_mini_trellis_runs_four_platforms_validates_outputs_and_updates_gitignore() {
+fn auto_yes_mini_trellis_initializes_only_claude_and_codex_and_updates_gitignore() {
     let fixture = ProjectInitFixture::new();
     fixture.install_all_tools();
 
@@ -587,8 +586,7 @@ fn auto_yes_mini_trellis_runs_four_platforms_validates_outputs_and_updates_gitig
     assert!(calls[1].ends_with("|init"));
     assert!(calls[2].ends_with("|config user.name"));
     assert!(calls[3].starts_with("mini-trellis|"), "calls: {calls:?}");
-    assert!(calls[3].ends_with(MINI_TRELLIS_ARGS), "calls: {calls:?}");
-    assert!(!calls[3].contains("--grok"));
+    assert!(calls[3].ends_with(DEFAULT_INIT_ARGS), "calls: {calls:?}");
     assert!(!calls[3].contains(" -s"));
     assert!(!calls.iter().any(|call| call.starts_with("trellis|")));
     assert_calls_run_in(&calls, &fixture.project);
@@ -643,7 +641,7 @@ fn workflow_flag_parses_trellis_case_insensitively_and_rejects_invalid_values() 
     );
     assert_success(&valid);
     let calls = fixture.calls();
-    assert!(calls.iter().any(|call| call.ends_with(TRELLIS_ARGS)));
+    assert!(calls.iter().any(|call| call.ends_with(DEFAULT_INIT_ARGS)));
     assert!(!calls.iter().any(|call| call.starts_with("mini-trellis|")));
 }
 
@@ -938,7 +936,7 @@ fn four_stage_wizard_renders_header_boundaries_summary_card_and_next_steps_acros
             "[1/4] 检查 Git 仓库",
             "[2/4] 配置工作流与宿主平台",
             "  工作流引擎: mini-trellis",
-            "  宿主平台: Claude Code, Codex, Cursor, Oh My Pi",
+            "  宿主平台: Claude Code, Codex",
             "  开发者: fake-git-user",
             "[3/4] 执行 mini-trellis 初始化",
             "  --- 开始执行 mini-trellis init ---",
@@ -950,7 +948,7 @@ fn four_stage_wizard_renders_header_boundaries_summary_card_and_next_steps_acros
             "Git 仓库",
             "已执行 git init 初始化仓库",
             "mini-trellis（首次初始化）",
-            "4 项启用",
+            "2 项启用",
             "ref/ 目录",
             ".gitignore",
             MINI_READY_SUMMARY,
@@ -1001,7 +999,7 @@ fn four_stage_wizard_renders_header_boundaries_summary_card_and_next_steps_acros
             "跳过嵌套 git init",
             "[2/4] 配置工作流与宿主平台",
             "  工作流引擎: trellis",
-            "  宿主平台: Claude Code, Codex, Cursor, Oh My Pi, Grok",
+            "  宿主平台: Claude Code, Codex",
             "[3/4] 执行 trellis 初始化",
             "  --- 开始执行 trellis init ---",
             "  --- trellis init 执行结束 ---",
@@ -1009,7 +1007,7 @@ fn four_stage_wizard_renders_header_boundaries_summary_card_and_next_steps_acros
             "[4/4] 准备 ref/ 目录与 .gitignore 忽略规则",
             "复用父仓库",
             "trellis（首次初始化）",
-            "5 项启用",
+            "2 项启用",
             READY_SUMMARY,
             "下一步",
             "    trellis doctor",

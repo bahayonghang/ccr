@@ -286,7 +286,7 @@ fn help_subcommand_supports_project_init_path() {
     assert!(project_help.contains("mini-trellis"));
     assert!(project_help.contains("--workflow"));
     assert!(project_help.contains(".gitignore"));
-    assert!(!project_help.contains("默认勾选五项"));
+    assert!(project_help.contains("默认只初始化 Claude Code 和 Codex"));
 
     let direct_help = run_help(&["project", "init", "--help"]);
     let help_command = run_help(&["help", "project", "init"]);
@@ -330,26 +330,15 @@ fn help_subcommand_supports_project_init_path() {
         "{help_command}"
     );
     assert!(help_command.contains("git init"), "{help_command}");
-    assert!(
-        !help_command.contains("交互模式默认勾选五项"),
-        "{help_command}"
-    );
-
-    // 3. 两套引擎各自的宿主平台集合（trellis 5 项含 Grok vs mini-trellis 4 项不含 Grok）
-    for platform in ["Claude Code", "Codex", "Cursor", "Oh My Pi", "Grok"] {
-        assert!(
-            help_command.contains(platform),
-            "missing platform {platform} in:\n{help_command}"
-        );
+    // 3. 默认项、共有可选项与仅 trellis 可用的选项分开说明。
+    for expected in [
+        "默认只初始化 Claude Code 和 Codex",
+        "--claude --codex --yes",
+        "两个引擎：Cursor、Oh My Pi、OpenCode、Pi Agent、Kiro、Antigravity",
+        "仅 trellis：Grok、Gemini CLI、GitHub Copilot",
+    ] {
+        assert!(help_command.contains(expected), "{help_command}");
     }
-    assert!(
-        help_command.contains("5 项") && help_command.contains("4 项"),
-        "expected explicit 5 vs 4 platform counts in:\n{help_command}"
-    );
-    assert!(
-        help_command.contains("不含 Grok"),
-        "expected mini-trellis Grok exclusion note in:\n{help_command}"
-    );
 
     // 4. 固定 8 条 .gitignore 规则
     for rule in [

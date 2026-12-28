@@ -34,7 +34,7 @@ const ROOT_AFTER_LONG_HELP: &str = "\
     先看: ccr project init --help
     交互向导（默认推荐 mini-trellis）: ccr project init
     指定引擎: ccr project init --workflow mini-trellis
-    非交互兼容（默认 trellis 五项 + Git 用户名）: ccr -y project init
+    非交互（trellis、Claude Code 和 Codex、Git 用户名）: ccr -y project init
 
   查看平台与 Profile
     查看运行状态: ccr current
@@ -87,7 +87,7 @@ const PROJECT_AFTER_LONG_HELP: &str = "\
     ccr project init --workflow mini-trellis
     ccr project init --workflow trellis
 
-  非交互初始化（未传 --workflow 时默认兼容 trellis 五项 + git config user.name）
+  非交互初始化（默认使用 trellis，读取 git config user.name）
     ccr -y project init
     ccr -y project init --workflow mini-trellis
 
@@ -99,21 +99,31 @@ const PROJECT_AFTER_LONG_HELP: &str = "\
 
 边界:
   - 必须预先安装 git 以及所选引擎对应的 trellis 或 mini-trellis
-  - trellis 支持 5 项平台（Claude Code、Codex、Cursor、Oh My Pi、Grok）；mini-trellis 支持 4 项平台（不含 Grok）
+  - 两个引擎默认只初始化 Claude Code 和 Codex；如需增减平台，请使用交互向导
   - 跨引擎或混杂目录会在调用外部 CLI 前以退出码 90 阻断，并提示 mini-trellis migrate 或 mini-trellis uninstall
   - 同引擎重跑与失败后重试均保持安全幂等（不附加 -s/--skip-existing）";
 
 const PROJECT_INIT_LONG_ABOUT: &str = "\
 以四段式向导初始化当前工作目录的项目工作流（支持 trellis 与 mini-trellis 双工作流引擎）。
 
-Git 检查通过后，交互模式未传 --workflow 时默认推荐 mini-trellis，再按所选引擎展示默认全选的宿主平台复选菜单（trellis 支持 Claude Code、Codex、Cursor、Oh My Pi、Grok 共 5 项；mini-trellis 支持 Claude Code、Codex、Cursor、Oh My Pi 共 4 项，不含 Grok），并要求手动输入开发者用户名（不读取 git config user.name 作为默认值）。`ccr -y project init` 未传 --workflow 时默认兼容 trellis，读取 git config user.name 并向 `trellis init` 或 `mini-trellis init` 显式传入该引擎全部平台开关与 `--yes`（不传 `-s`）。随后校验引擎最低工作流产物，创建本地 ref/，并以原子写入把固定 8 条规则（.agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/ 和 skills-lock.json）合并进当前目录的 .gitignore，保留已有内容与换行风格。";
+检查 Git 仓库，必要时运行 git init。两个引擎默认只初始化 Claude Code 和 Codex。
+  交互模式：默认推荐 mini-trellis，按空格勾选或取消平台，回车确认，手动输入开发者用户名。
+  -y 模式：默认使用 trellis，读取 git config user.name，跳过菜单并传入 --claude --codex --yes。
+
+可选平台（默认不勾选）:
+  两个引擎：Cursor、Oh My Pi、OpenCode、Pi Agent、Kiro、Antigravity
+  仅 trellis：Grok、Gemini CLI、GitHub Copilot
+
+执行 trellis init 或 mini-trellis init 并校验产物后，创建本地 ref/，将固定 8 条规则
+（.agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/ 和 skills-lock.json）
+合并进当前目录的 .gitignore，保留已有内容与换行风格。";
 
 const PROJECT_INIT_AFTER_LONG_HELP: &str = "\
 用法:
   交互向导（默认推荐 mini-trellis）: ccr project init
   显式指定引擎进入交互平台选择: ccr project init --workflow mini-trellis
-  非交互默认兼容（trellis 5 项 + git config user.name + --yes）: ccr -y project init
-  非交互初始化 mini-trellis（4 项 + git config user.name + --yes）: ccr -y project init --workflow mini-trellis
+  非交互初始化 trellis: ccr -y project init
+  非交互初始化 mini-trellis: ccr -y project init --workflow mini-trellis
 
 父仓库:
   当前目录位于父级 Git 工作树时会显示仓库根并跳过嵌套 git init；工作流引擎、ref/ 和

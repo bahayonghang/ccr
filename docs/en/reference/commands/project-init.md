@@ -12,10 +12,10 @@ ccr project init
 ccr project init --workflow mini-trellis
 ccr project init --workflow trellis
 
-# Non-interactive backward-compatible default: trellis with all 5 platforms + git config user.name
+# Non-interactive: trellis with Claude Code and Codex only, using the Git username
 ccr -y project init
 
-# Non-interactive mini-trellis initialization: enables all 4 platforms + git config user.name
+# Use mini-trellis with the same platforms and Git username
 ccr -y project init --workflow mini-trellis
 ```
 
@@ -28,7 +28,8 @@ ccr -y project init --workflow mini-trellis
 | Scope | Lightweight specs, research notes, and cross-session memory layer | Full task-driven multi-stage workflow |
 | Downstream executable | `mini-trellis` | `trellis` |
 | Default mode | Highlighted first as recommended in the interactive wizard | Default when `ccr -y project init` is run without `--workflow` (backward compatible) |
-| Supported host platforms | **4 items**: Claude Code (`--claude`), Codex (`--codex`), Cursor (`--cursor`), Oh My Pi (`--omp`) — **excludes Grok** | **5 items**: Claude Code (`--claude`), Codex (`--codex`), Cursor (`--cursor`), Oh My Pi (`--omp`), Grok (`--grok`) |
+| Default platforms | Claude Code, Codex | Claude Code, Codex |
+| Interactive options | Cursor, Oh My Pi, OpenCode, Pi Agent, Kiro, Antigravity | All options on the left, plus Grok, Gemini CLI, and GitHub Copilot |
 | Minimum postconditions | `.trellis/.mini-trellis-manifest.json`, `.trellis/scripts/add_session.py`, and `AGENTS.md` containing `Managed by mini-trellis.` | `.trellis/workflow.md` and `.trellis/scripts/task.py` |
 | Next-step suggestions | `mini-trellis doctor` and `mini-trellis mem recall "project init"` | `trellis doctor` and `ccr project init --help` |
 
@@ -61,10 +62,10 @@ At the start of stage 2, CCR inspects workspace fingerprint markers (see "Cross-
 
 - **Interactive mode**:
   - When `--workflow` is omitted, CCR displays a single-select menu with `mini-trellis` highlighted first as the recommended choice; passing `--workflow` skips this menu.
-  - Immediately after the target engine is chosen, CCR checks for cross-engine conflicts before prompting further. If compatible, it displays the host platform multi-select menu (`5` items for `trellis`, `4` items for `mini-trellis`, all checked by default). Clearing every item prints a warning and re-opens the menu without starting the downstream CLI.
+  - After checking for cross-engine conflicts, CCR shows the platform menu with only **Claude Code and Codex** selected. Press Space to toggle any platform and Enter to confirm. Clearing every item prints a warning and reopens the menu without starting the downstream CLI.
   - Prompts you to enter a non-empty developer username without probing or prefilling `git config user.name` (avoiding echoing or defaulting a real name from Git config); blank input prints a warning and re-prompts.
 - **Non-interactive mode (`-y` / `--yes`)**:
-  - Shows no interactive prompts. Omitting `--workflow` defaults to `trellis`, and CCR enables every supported platform for the resolved engine (`5` for `trellis` or `4` for `mini-trellis`).
+  - Skips the menus and uses `trellis` unless you specify `--workflow`. Both engines enable only Claude Code and Codex. Omit `-y` to change the selection.
   - Reads the developer name strictly from `git config user.name` in the current directory. Spawn failure, non-zero exit status, or blank output fails before invoking the downstream CLI, advising you to set `git config user.name` or rerun without `-y`.
 
 Once resolved, CCR prints confirmation lines for the selected workflow engine, host platforms, and developer name.
@@ -74,11 +75,12 @@ Once resolved, CCR prints confirmation lines for the selected workflow engine, h
 CCR invokes the selected CLI with inherited standard streams (`Stdio::inherit()`) wrapped between visual start/end boundary lines (`┌─` / `└─` box rules on normal TTYs, degrading to plain `---` separators on non-TTY pipes and `TERM=dumb`):
 
 ```bash
-# When trellis is selected (--yes appended only in -y mode)
-trellis init -u <developer> --claude --codex --cursor --omp --grok [--yes]
+# Default selection (--yes appended only in -y mode)
+trellis init -u <developer> --claude --codex [--yes]
+mini-trellis init -u <developer> --claude --codex [--yes]
 
-# When mini-trellis is selected (no --grok; --yes appended only in -y mode)
-mini-trellis init -u <developer> --claude --codex --cursor --omp [--yes]
+# Interactive example: clear both defaults and select only OpenCode and Gemini CLI
+trellis init -u <developer> --opencode --gemini
 ```
 
 Unchecking a platform in interactive mode omits its flag while keeping the remaining flags in menu order; without `--yes`, the downstream CLI may still ask its own interactive questions (such as `statusLine` or template prompts in `trellis`). CCR **never passes `-s` / `--skip-existing`**, ensuring same-engine reruns enter downstream reinitialization cleanly.

@@ -199,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn trellis_args_include_all_five_platforms_in_order() {
+    fn trellis_args_include_all_selected_platforms_in_order() {
         let args = build_workflow_init_args(&request(
             "  Ada Lovelace  ",
             &WorkflowPlatform::TRELLIS_PLATFORMS,
@@ -217,7 +217,13 @@ mod tests {
                 "--codex",
                 "--cursor",
                 "--omp",
+                "--opencode",
+                "--pi",
+                "--kiro",
+                "--antigravity",
                 "--grok",
+                "--gemini",
+                "--copilot",
             ],
         );
         assert!(!args.iter().any(|arg| arg == "--yes" || arg == "--kimi"));
@@ -260,16 +266,13 @@ mod tests {
     #[test]
     fn trellis_args_put_yes_last() {
         let args =
-            build_workflow_init_args(&request("Ada", &WorkflowPlatform::TRELLIS_PLATFORMS, true))
+            build_workflow_init_args(&request("Ada", &WorkflowPlatform::DEFAULT_PLATFORMS, true))
                 .unwrap();
 
         assert_args(
             &args,
-            &[
-                "init", "-u", "Ada", "--claude", "--codex", "--cursor", "--omp", "--grok", "--yes",
-            ],
+            &["init", "-u", "Ada", "--claude", "--codex", "--yes"],
         );
-        assert_eq!(args.last().map(String::as_str), Some("--yes"));
     }
 
     #[test]
