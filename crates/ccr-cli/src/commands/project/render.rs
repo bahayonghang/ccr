@@ -308,7 +308,8 @@ pub(crate) fn build_summary_table(
 
     let (gitignore_status, gitignore_tone, gitignore_detail) = match summary.gitignore {
         GitignoreOutcome::Updated { added_rules } => {
-            ("已更新", SummaryStatusTone::Active, added_rules.join("、"))
+            // 用空格分隔，让窄终端按完整规则换行。
+            ("已更新", SummaryStatusTone::Active, added_rules.join(" "))
         }
         GitignoreOutcome::Unchanged => (
             "跳过",
@@ -669,7 +670,7 @@ mod tests {
             "已新建",
             ".gitignore",
             "已更新",
-            ".agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/、skills-lock.json",
+            ".agents/ .claude/ .codex/ .cursor/ .omp/ .grok/ ref/ skills-lock.json Reports/ reports/",
         ] {
             assert!(
                 utf8_output.contains(expected),
@@ -747,7 +748,7 @@ mod tests {
         }
         assert!(
             rendered_120.contains(
-                ".agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/、skills-lock.json"
+                ".agents/ .claude/ .codex/ .cursor/ .omp/ .grok/ ref/ skills-lock.json Reports/ reports/"
             ),
             "{rendered_120}"
         );

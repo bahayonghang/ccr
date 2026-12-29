@@ -95,7 +95,7 @@ const PROJECT_AFTER_LONG_HELP: &str = "\
   1. [1/4] 检查 Git 仓库（检测现有仓库或父工作树，必要时运行 git init）
   2. [2/4] 配置工作流与宿主平台（前置检测特征指纹冲突，采集引擎、平台与开发者用户名）
   3. [3/4] 执行 trellis init 或 mini-trellis init 并校验最低工作流产物
-  4. [4/4] 准备本地 ref/ 目录，并以原子写入向 .gitignore 合并 .agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/、skills-lock.json
+  4. [4/4] 准备本地 ref/ 目录，并以原子写入向 .gitignore 合并 .agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/、skills-lock.json、Reports/、reports/
 
 边界:
   - 必须预先安装 git 以及所选引擎对应的 trellis 或 mini-trellis
@@ -114,8 +114,8 @@ const PROJECT_INIT_LONG_ABOUT: &str = "\
   两个引擎：Cursor、Oh My Pi、OpenCode、Pi Agent、Kiro、Antigravity
   仅 trellis：Grok、Gemini CLI、GitHub Copilot
 
-执行 trellis init 或 mini-trellis init 并校验产物后，创建本地 ref/，将固定 8 条规则
-（.agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/ 和 skills-lock.json）
+执行 trellis init 或 mini-trellis init 并校验产物后，创建本地 ref/，将固定 10 条规则
+（.agents/、.claude/、.codex/、.cursor/、.omp/、.grok/、ref/、skills-lock.json、Reports/ 和 reports/）
 合并进当前目录的 .gitignore，保留已有内容与换行风格。";
 
 const PROJECT_INIT_AFTER_LONG_HELP: &str = "\

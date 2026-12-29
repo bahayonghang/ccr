@@ -340,7 +340,7 @@ fn help_subcommand_supports_project_init_path() {
         assert!(help_command.contains(expected), "{help_command}");
     }
 
-    // 4. 固定 8 条 .gitignore 规则
+    // 4. 固定的 .gitignore 规则
     for rule in [
         ".agents/",
         ".claude/",
@@ -350,6 +350,8 @@ fn help_subcommand_supports_project_init_path() {
         ".grok/",
         "ref/",
         "skills-lock.json",
+        "Reports/",
+        "reports/",
     ] {
         assert!(
             help_command.contains(rule),
