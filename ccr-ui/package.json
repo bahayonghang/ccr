@@ -57,7 +57,7 @@
     "@codemirror/search": "^6.7.3",
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.5",
-    "@hookform/resolvers": "7.0.34",
+    "@hookform/resolvers": "7.0.37",
     "@iconify-json/solar": "^1.2.18",
     "@iconify/react": "6.0.5",
     "@radix-ui/react-checkbox": "1.4.8",
