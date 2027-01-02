@@ -43,7 +43,6 @@ blake3 = { workspace = true }
 colored = "3.1.1"
 comfy-table = "8.0.1"
 dialoguer = "0.12.1"
-filetime = "0.2.30"
 futures = { workspace = true }
 fs4 = "1.1.1"
 indexmap = { workspace = true }

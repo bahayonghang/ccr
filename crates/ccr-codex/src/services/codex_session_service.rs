@@ -1088,7 +1088,6 @@ fn build_session_markdown(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use filetime::FileTime;
     use tempfile::TempDir;
 
     fn create_service() -> (CodexSessionService, TempDir) {
@@ -1258,9 +1257,9 @@ mod tests {
             "rollout-cache-b.jsonl",
             r#"{"timestamp":"2026-03-26T06:37:24.013Z","type":"session_meta","payload":{"id":"sess-cache-b","timestamp":"2026-03-26T06:37:24.013Z","cwd":"D:\\repo","model":"gpt-5"}}"#,
         );
-        filetime::set_file_mtime(
+        ccr_core::core::fileio::set_file_mtime(
             session_dir,
-            FileTime::from_unix_time(
+            ccr_core::core::fileio::unix_parts_to_system_time(
                 (original_modified_ms / 1000) as i64,
                 ((original_modified_ms % 1000) * 1_000_000) as u32,
             ),

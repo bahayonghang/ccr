@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
-use filetime::FileTime;
+use ccr_core::core::fileio::{set_file_mtime, unix_parts_to_system_time};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -379,8 +379,8 @@ fn preserves_existing_gitignore_and_does_not_rewrite_when_complete() {
     assert!(!fixture.project.join("Reports").exists());
     assert!(!fixture.project.join("reports").exists());
 
-    let fixed_time = FileTime::from_unix_time(1_700_000_000, 0);
-    filetime::set_file_mtime(&gitignore, fixed_time).unwrap();
+    let fixed_time = unix_parts_to_system_time(1_700_000_000, 0);
+    set_file_mtime(&gitignore, fixed_time).unwrap();
     let second = fixture.run(
         "root",
         "success",
@@ -390,7 +390,7 @@ fn preserves_existing_gitignore_and_does_not_rewrite_when_complete() {
 
     assert_success(&second);
     assert_eq!(
-        FileTime::from_last_modification_time(&fs::metadata(&gitignore).unwrap()),
+        fs::metadata(&gitignore).unwrap().modified().unwrap(),
         fixed_time
     );
     assert!(stdout(&second).contains(SKIP_GITIGNORE_WRITE));
@@ -428,8 +428,8 @@ fn ref_file_conflict_fails_after_trellis_without_gitignore_write() {
     let gitignore = fixture.project.join(".gitignore");
     fs::write(&gitignore, "keep\n").unwrap();
     fs::write(fixture.project.join("ref"), "not-a-dir").unwrap();
-    let fixed_time = FileTime::from_unix_time(1_700_000_000, 0);
-    filetime::set_file_mtime(&gitignore, fixed_time).unwrap();
+    let fixed_time = unix_parts_to_system_time(1_700_000_000, 0);
+    set_file_mtime(&gitignore, fixed_time).unwrap();
 
     let output = fixture.run(
         "root",
@@ -450,7 +450,7 @@ fn ref_file_conflict_fails_after_trellis_without_gitignore_write() {
     );
     assert_eq!(fs::read_to_string(&gitignore).unwrap(), "keep\n");
     assert_eq!(
-        FileTime::from_last_modification_time(&fs::metadata(&gitignore).unwrap()),
+        fs::metadata(&gitignore).unwrap().modified().unwrap(),
         fixed_time
     );
     assert_eq!(
@@ -503,8 +503,8 @@ fn appends_skills_lock_to_legacy_seven_rule_gitignore() {
     assert_eq!(fs::read_to_string(&gitignore).unwrap(), GITIGNORE_RULES);
     assert!(!stdout(&first).contains(SKIP_GITIGNORE_WRITE));
 
-    let fixed_time = FileTime::from_unix_time(1_700_000_000, 0);
-    filetime::set_file_mtime(&gitignore, fixed_time).unwrap();
+    let fixed_time = unix_parts_to_system_time(1_700_000_000, 0);
+    set_file_mtime(&gitignore, fixed_time).unwrap();
     let second = fixture.run(
         "root",
         "success",
@@ -513,7 +513,7 @@ fn appends_skills_lock_to_legacy_seven_rule_gitignore() {
     );
     assert_success(&second);
     assert_eq!(
-        FileTime::from_last_modification_time(&fs::metadata(&gitignore).unwrap()),
+        fs::metadata(&gitignore).unwrap().modified().unwrap(),
         fixed_time
     );
     assert!(stdout(&second).contains(SKIP_GITIGNORE_WRITE));
@@ -526,8 +526,8 @@ fn complete_gitignore_still_creates_missing_ref_directory() {
     let gitignore = fixture.project.join(".gitignore");
     let original = "notes\n.agents/\n.claude/\n.codex/\n.cursor/\n.omp/\n.grok/\nref/\nskills-lock.json\nReports/\nreports/\n";
     fs::write(&gitignore, original).unwrap();
-    let fixed_time = FileTime::from_unix_time(1_700_000_000, 0);
-    filetime::set_file_mtime(&gitignore, fixed_time).unwrap();
+    let fixed_time = unix_parts_to_system_time(1_700_000_000, 0);
+    set_file_mtime(&gitignore, fixed_time).unwrap();
     assert!(!fixture.project.join("ref").exists());
 
     let output = fixture.run(
@@ -541,7 +541,7 @@ fn complete_gitignore_still_creates_missing_ref_directory() {
     assert!(fixture.project.join("ref").is_dir());
     assert_eq!(fs::read_to_string(&gitignore).unwrap(), original);
     assert_eq!(
-        FileTime::from_last_modification_time(&fs::metadata(&gitignore).unwrap()),
+        fs::metadata(&gitignore).unwrap().modified().unwrap(),
         fixed_time
     );
     assert!(stdout(&output).contains(SKIP_GITIGNORE_WRITE));
@@ -762,8 +762,8 @@ fn mini_trellis_same_engine_rerun_is_idempotent_for_ref_and_complete_gitignore()
     assert_success(&first);
 
     let gitignore = fixture.project.join(".gitignore");
-    let fixed_time = FileTime::from_unix_time(1_700_000_000, 0);
-    filetime::set_file_mtime(&gitignore, fixed_time).unwrap();
+    let fixed_time = unix_parts_to_system_time(1_700_000_000, 0);
+    set_file_mtime(&gitignore, fixed_time).unwrap();
 
     let second = fixture.run_mini_trellis(
         "root",
@@ -774,7 +774,7 @@ fn mini_trellis_same_engine_rerun_is_idempotent_for_ref_and_complete_gitignore()
     assert_success(&second);
     assert_eq!(fs::read_to_string(&keep).unwrap(), "keep-mini");
     assert_eq!(
-        FileTime::from_last_modification_time(&fs::metadata(&gitignore).unwrap()),
+        fs::metadata(&gitignore).unwrap().modified().unwrap(),
         fixed_time
     );
     assert!(stdout(&second).contains(SKIP_GITIGNORE_WRITE));

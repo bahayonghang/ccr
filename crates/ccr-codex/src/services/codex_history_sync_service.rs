@@ -4,9 +4,9 @@
 
 use crate::managers::CodexConfigManager;
 use ccr_core::core::error::{CcrError, Result};
+use ccr_core::core::fileio::set_file_mtime;
 use ccr_core::core::lock::LockManager;
 use chrono::{DateTime, Utc};
-use filetime::FileTime;
 use rusqlite::types::Value as SqlValue;
 use rusqlite::{Connection, params_from_iter};
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use std::fs::OpenOptions;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tempfile::NamedTempFile;
 use walkdir::WalkDir;
 
@@ -203,7 +203,7 @@ struct SessionChange {
     original_offset: u64,
     original_size: u64,
     original_modified_ms: u128,
-    original_modified_time: FileTime,
+    original_modified_time: SystemTime,
     updated_first_line: String,
 }
 
@@ -822,11 +822,10 @@ impl CodexHistorySyncService {
                 }
 
                 let metadata = fs::metadata(&path)?;
-                let modified_time = FileTime::from_last_modification_time(&metadata);
-                let modified_ms = metadata
-                    .modified()
+                let modified_time = metadata.modified()?;
+                let modified_ms = modified_time
+                    .duration_since(UNIX_EPOCH)
                     .ok()
-                    .and_then(|value| value.duration_since(UNIX_EPOCH).ok())
                     .map(|value| value.as_millis())
                     .unwrap_or(0);
 
@@ -2859,8 +2858,8 @@ fn map_io_error(err: std::io::Error) -> CcrError {
     CcrError::IoError(err)
 }
 
-fn restore_file_mtime(path: &Path, modified_time: FileTime) -> Result<()> {
-    filetime::set_file_mtime(path, modified_time)
+fn restore_file_mtime(path: &Path, modified_time: SystemTime) -> Result<()> {
+    set_file_mtime(path, modified_time)
         .map_err(|err| CcrError::FileIoError(format!("restore rollout mtime failed: {}", err)))
 }
 
@@ -3174,7 +3173,7 @@ fn rewrite_rollout_first_line_portable(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use filetime::FileTime;
+    use ccr_core::core::fileio::unix_parts_to_system_time;
     use rusqlite::params;
     use tempfile::tempdir;
 
@@ -4249,11 +4248,11 @@ mod tests {
             r"E:\RecentMtime",
         );
         write_rollout_without_timestamps(&old_path, "thread-old-mtime", "custom", r"E:\OldMtime");
-        let recent_mtime = FileTime::from_unix_time(Utc::now().timestamp() - 2 * 24 * 3600, 0);
-        filetime::set_file_mtime(&recent_path, recent_mtime).unwrap();
-        filetime::set_file_mtime(
+        let recent_mtime = unix_parts_to_system_time(Utc::now().timestamp() - 2 * 24 * 3600, 0);
+        set_file_mtime(&recent_path, recent_mtime).unwrap();
+        set_file_mtime(
             &old_path,
-            FileTime::from_unix_time(Utc::now().timestamp() - 20 * 24 * 3600, 0),
+            unix_parts_to_system_time(Utc::now().timestamp() - 20 * 24 * 3600, 0),
         )
         .unwrap();
         write_state_db(
@@ -4272,8 +4271,7 @@ mod tests {
         let old_rollout = fs::read_to_string(&old_path).unwrap();
         assert!(recent_rollout.contains(r#""model_provider":"openai""#));
         assert!(old_rollout.contains(r#""model_provider":"custom""#));
-        let actual_mtime =
-            FileTime::from_last_modification_time(&fs::metadata(&recent_path).unwrap());
+        let actual_mtime = fs::metadata(&recent_path).unwrap().modified().unwrap();
         assert_eq!(actual_mtime, recent_mtime);
     }
 

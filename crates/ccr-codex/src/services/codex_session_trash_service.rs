@@ -6,8 +6,10 @@
 
 use crate::managers::CodexConfigManager;
 use ccr_core::core::error::{CcrError, Result};
+use ccr_core::core::fileio::{
+    set_file_mtime, system_time_to_unix_parts, unix_parts_to_system_time,
+};
 use chrono::{DateTime, Utc};
-use filetime::FileTime;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as JsonValue, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -486,7 +488,8 @@ impl CodexSessionTrashService {
                     .unwrap_or(rollout_path.as_path())
                     .to_path_buf();
                 let metadata = fs::metadata(&rollout_path)?;
-                let modified = FileTime::from_last_modification_time(&metadata);
+                let (modified_unix_secs, modified_nanos) =
+                    system_time_to_unix_parts(metadata.modified()?);
                 let title = session_index
                     .get(&session_id)
                     .and_then(session_index_title)
@@ -503,8 +506,8 @@ impl CodexSessionTrashService {
                         rollout_path,
                         relative_path,
                         session_index_entry: session_index.get(&session_id).cloned(),
-                        modified_unix_secs: modified.unix_seconds(),
-                        modified_nanos: modified.nanoseconds(),
+                        modified_unix_secs,
+                        modified_nanos,
                     });
             }
         }
@@ -658,11 +661,11 @@ impl CodexSessionTrashService {
         } else {
             fs::copy(&entry.rollout_path, &target_path)?;
         }
-        let mtime = FileTime::from_unix_time(
+        let mtime = unix_parts_to_system_time(
             entry.manifest.rollout_modified_unix_secs,
             entry.manifest.rollout_modified_nanos,
         );
-        filetime::set_file_mtime(&target_path, mtime)
+        set_file_mtime(&target_path, mtime)
             .map_err(|err| CcrError::FileIoError(format!("恢复 rollout 修改时间失败: {err}")))?;
 
         let restore_result = self.append_session_index_entry(
@@ -1255,8 +1258,8 @@ mod tests {
             .codex_home
             .join("sessions/2026/04/09/rollout-restore-one.jsonl");
         write_rollout(&rollout, "thread-restore-one", r"E:\Repo");
-        let mtime = FileTime::from_unix_time(1_775_000_000, 100);
-        filetime::set_file_mtime(&rollout, mtime).unwrap();
+        let mtime = unix_parts_to_system_time(1_775_000_000, 100);
+        set_file_mtime(&rollout, mtime).unwrap();
 
         service.trash_sessions(["thread-restore-one"]).unwrap();
         assert!(!rollout.exists());
@@ -1271,7 +1274,7 @@ mod tests {
         assert!(rollout.exists());
         let index = fs::read_to_string(service.codex_home.join(SESSION_INDEX_FILE)).unwrap();
         assert!(index.contains(r#""id":"thread-restore-one""#));
-        let actual_mtime = FileTime::from_last_modification_time(&fs::metadata(&rollout).unwrap());
+        let actual_mtime = fs::metadata(&rollout).unwrap().modified().unwrap();
         assert_eq!(actual_mtime, mtime);
         assert!(service.list_trashed_sessions().unwrap().is_empty());
     }

@@ -188,7 +188,11 @@ mod tests {
         let created = store.backup().unwrap().unwrap();
         let first = store.backup_dir.join("auth_registry_20251001_000000.toml");
         fs::rename(created, &first).unwrap();
-        filetime::set_file_mtime(&first, filetime::FileTime::from_unix_time(1, 0)).unwrap();
+        ccr_core::core::fileio::set_file_mtime(
+            &first,
+            ccr_core::core::fileio::unix_parts_to_system_time(1, 0),
+        )
+        .unwrap();
         let second = store.backup().unwrap().unwrap();
         assert_eq!(first, second);
         assert_eq!(fs::read_dir(&store.backup_dir).unwrap().count(), 1);

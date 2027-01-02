@@ -11,7 +11,9 @@ use crate::core::error::{CcrError, Result};
 use crate::core::guarded_write::{self, WriteOptions};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io;
 use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::fs as async_fs;
 
 /// 📖 读取 TOML 文件并反序列化为指定类型
@@ -248,6 +250,69 @@ where
     Ok(())
 }
 
+/// Updates the modification timestamp (`mtime`) of `path` using `std::fs::File::set_modified`
+/// (stable since Rust 1.75, preserving workspace MSRV `1.95` compatibility).
+///
+/// On Windows, opens the handle with `FILE_FLAG_BACKUP_SEMANTICS` so directories are also supported.
+/// On Unix, attempts a read-only open first and falls back to write-only so owned read-only files work.
+pub fn set_file_mtime(path: &Path, modified: SystemTime) -> io::Result<()> {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+    };
+    #[cfg(not(windows))]
+    let file = fs::File::open(path).or_else(|_| fs::OpenOptions::new().write(true).open(path))?;
+
+    file.set_modified(modified)
+}
+
+/// Converts a [`SystemTime`] to `(unix_seconds, subsec_nanos)` where `subsec_nanos`
+/// is always in `0..1_000_000_000` (compatible with historical `filetime::FileTime` manifests).
+pub fn system_time_to_unix_parts(time: SystemTime) -> (i64, u32) {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(dur) => (
+            i64::try_from(dur.as_secs()).unwrap_or(i64::MAX),
+            dur.subsec_nanos(),
+        ),
+        Err(err) => {
+            let dur = err.duration();
+            let secs = i64::try_from(dur.as_secs()).unwrap_or(i64::MAX);
+            let nanos = dur.subsec_nanos();
+            if nanos == 0 {
+                (-secs, 0)
+            } else {
+                (-(secs.saturating_add(1)), 1_000_000_000 - nanos)
+            }
+        }
+    }
+}
+
+/// Reconstructs a [`SystemTime`] from `(unix_seconds, subsec_nanos)` where
+/// `subsec_nanos < 1_000_000_000`.
+pub fn unix_parts_to_system_time(unix_secs: i64, nanos: u32) -> SystemTime {
+    let nanos = nanos.min(999_999_999);
+    if unix_secs >= 0 {
+        UNIX_EPOCH
+            .checked_add(Duration::new(unix_secs as u64, nanos))
+            .unwrap_or(UNIX_EPOCH)
+    } else if nanos == 0 {
+        UNIX_EPOCH
+            .checked_sub(Duration::new(unix_secs.unsigned_abs(), 0))
+            .unwrap_or(UNIX_EPOCH)
+    } else {
+        let back_secs = unix_secs.unsigned_abs().saturating_sub(1);
+        let back_nanos = 1_000_000_000 - nanos;
+        UNIX_EPOCH
+            .checked_sub(Duration::new(back_secs, back_nanos))
+            .unwrap_or(UNIX_EPOCH)
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -371,5 +436,34 @@ mod tests {
         write_json_async(&config_path, &original).await.unwrap();
         let loaded: TestConfig = read_json_async(&config_path).await.unwrap();
         assert_eq!(loaded, original);
+    }
+
+    #[test]
+    fn test_set_file_mtime_and_unix_parts_round_trip() {
+        let temp_dir = tempdir().unwrap();
+        let file_path = temp_dir.path().join("sample.txt");
+        fs::write(&file_path, b"hello").unwrap();
+
+        let target = unix_parts_to_system_time(1_700_000_000, 123_456_700);
+        set_file_mtime(&file_path, target).unwrap();
+        let observed = fs::metadata(&file_path).unwrap().modified().unwrap();
+        assert_eq!(system_time_to_unix_parts(observed).0, 1_700_000_000);
+
+        // 目录 mtime 同样可用（Windows 需要 FILE_FLAG_BACKUP_SEMANTICS）。
+        let dir_target = unix_parts_to_system_time(1_650_000_000, 0);
+        set_file_mtime(temp_dir.path(), dir_target).unwrap();
+        let dir_observed = fs::metadata(temp_dir.path()).unwrap().modified().unwrap();
+        assert_eq!(system_time_to_unix_parts(dir_observed).0, 1_650_000_000);
+
+        // 覆盖正负时间戳转换的精确往返。
+        for (secs, nanos) in [
+            (0_i64, 0_u32),
+            (1_775_000_000, 100),
+            (-1, 750_000_000),
+            (-5, 0),
+        ] {
+            let st = unix_parts_to_system_time(secs, nanos);
+            assert_eq!(system_time_to_unix_parts(st), (secs, nanos));
+        }
     }
 }

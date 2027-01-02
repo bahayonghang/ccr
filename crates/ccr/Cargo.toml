@@ -35,7 +35,6 @@ tokio = { workspace = true }
 # 仅集成测试消费（tests/commands 等）
 [dev-dependencies]
 ccr-config = { path = "../ccr-config" }
-filetime = "0.2.30"
 indexmap = { workspace = true }
 serde_json = { workspace = true }
 tempfile = { workspace = true }

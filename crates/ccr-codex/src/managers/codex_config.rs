@@ -256,7 +256,8 @@ impl CodexConfigManager {
         // 并刷新其 mtime，保持「最新备份」排序与保留池语义不变
         if let Some(existing) = self.sorted_backups(prefix)?.into_iter().next()
             && fs::read(&existing).is_ok_and(|bytes| bytes == content)
-            && filetime::set_file_mtime(&existing, filetime::FileTime::now()).is_ok()
+            && ccr_core::core::fileio::set_file_mtime(&existing, std::time::SystemTime::now())
+                .is_ok()
         {
             tracing::debug!("备份内容未变化，复用最新备份: {:?}", existing);
             return Ok(Some(existing));
@@ -627,8 +628,8 @@ mod tests {
 
         let first = manager.backup_auth("runtime_switch").unwrap().unwrap();
         // 回拨 mtime，验证去重命中会刷新为最新
-        let old = filetime::FileTime::from_unix_time(1_600_000_000, 0);
-        filetime::set_file_mtime(&first, old).unwrap();
+        let old = ccr_core::core::fileio::unix_parts_to_system_time(1_600_000_000, 0);
+        ccr_core::core::fileio::set_file_mtime(&first, old).unwrap();
 
         let second = manager.backup_auth("other_label").unwrap().unwrap();
 
@@ -638,8 +639,7 @@ mod tests {
             std::fs::read(&first).unwrap(),
             std::fs::read(manager.auth_path()).unwrap()
         );
-        let refreshed =
-            filetime::FileTime::from_last_modification_time(&std::fs::metadata(&first).unwrap());
+        let refreshed = std::fs::metadata(&first).unwrap().modified().unwrap();
         assert!(refreshed > old);
     }
 

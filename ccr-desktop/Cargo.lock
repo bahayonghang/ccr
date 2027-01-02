@@ -1199,7 +1199,6 @@ dependencies = [
  "comfy-table",
  "dialoguer",
  "dirs 7.0.0",
- "filetime",
  "fs4",
  "futures",
  "indexmap",
@@ -1240,7 +1239,6 @@ dependencies = [
  "ccr-types",
  "chrono",
  "dirs 7.0.0",
- "filetime",
  "futures",
  "indexmap",
  "reqwest 0.13.5",
@@ -2713,16 +2711,6 @@ dependencies = [
  "libc",
  "thiserror 1.0.69",
  "winapi",
-]
-
-[[package]]
-name = "filetime"
-version = "0.2.30"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e1255e7a9f1902190d4c10a75f2f7f495d3d3ce13e9ba26e6c48683a0f4dbed7"
-dependencies = [
- "cfg-if",
- "libc",
 ]
 
 [[package]]

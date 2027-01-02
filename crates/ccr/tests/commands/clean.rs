@@ -188,7 +188,7 @@ fn write_old_backup(home: &Path, name: &str) -> std::path::PathBuf {
     let backup_path = home.join(".claude").join("backups").join(name);
     write_file(&backup_path, "old backup");
     let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 60 * 60);
-    filetime::set_file_mtime(&backup_path, filetime::FileTime::from_system_time(old_time)).unwrap();
+    ccr_core::core::fileio::set_file_mtime(&backup_path, old_time).unwrap();
     backup_path
 }
 

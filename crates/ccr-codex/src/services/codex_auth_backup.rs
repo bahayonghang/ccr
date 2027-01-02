@@ -126,7 +126,7 @@ fn backup_auth_file_at(
     backups.sort_by(|a, b| b.cmp(a));
     if let Some((_, existing)) = backups.first()
         && fs::read(existing).is_ok_and(|bytes| bytes == content)
-        && filetime::set_file_mtime(existing, filetime::FileTime::now()).is_ok()
+        && ccr_core::core::fileio::set_file_mtime(existing, std::time::SystemTime::now()).is_ok()
     {
         return Ok(Some(existing.clone()));
     }
@@ -239,7 +239,11 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        filetime::set_file_mtime(&first, filetime::FileTime::from_unix_time(1, 0)).unwrap();
+        ccr_core::core::fileio::set_file_mtime(
+            &first,
+            ccr_core::core::fileio::unix_parts_to_system_time(1, 0),
+        )
+        .unwrap();
         let identical = backup_auth_file_at(
             &source,
             &directory,
@@ -262,7 +266,11 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        filetime::set_file_mtime(&first, filetime::FileTime::from_unix_time(1, 0)).unwrap();
+        ccr_core::core::fileio::set_file_mtime(
+            &first,
+            ccr_core::core::fileio::unix_parts_to_system_time(1, 0),
+        )
+        .unwrap();
         fs::write(&source, b"first").unwrap();
         let third = backup_auth_file_at(
             &source,

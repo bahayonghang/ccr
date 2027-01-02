@@ -19,7 +19,6 @@ chrono = { workspace = true }
 dirs = { workspace = true }
 futures = { workspace = true }
 indexmap = { workspace = true }
-filetime = "0.2.30"
 reqwest = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }

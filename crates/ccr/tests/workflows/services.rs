@@ -364,7 +364,7 @@ fn test_backup_service_clean_workflow() {
 
     // 设置旧文件的时间为 10 天前
     let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 60 * 60);
-    filetime::set_file_mtime(&old_backup, filetime::FileTime::from_system_time(old_time)).unwrap();
+    ccr_core::core::fileio::set_file_mtime(&old_backup, old_time).unwrap();
 
     let service = BackupService::new(backup_dir);
 
