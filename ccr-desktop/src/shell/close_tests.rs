@@ -744,8 +744,10 @@ fn cancelling_close_preserves_nested_profile_confirmation_draft_and_running_job(
     assert_eq!(context.manager().snapshot().unwrap().version, revision);
 }
 
-/// Ticket #330: the quit dialog keeps its shadow over the opaque `scrim` but
-/// appears at full strength on its first frame — no whole-surface opacity fade.
+/// The quit dialog paints its full-strength surface and scrim on its first frame
+/// (no opacity fade), adapts translucency to the installed material plan, centers
+/// vertically and horizontally across viewports, and preserves accessible text and
+/// non-overlapping controls at larger UI font sizes.
 #[gpui_kit::test]
 fn quit_dialog_opens_without_an_opacity_fade_over_the_scrim(cx: &mut TestAppContext) {
     use gpui_kit::component::ActiveTheme;
@@ -767,13 +769,13 @@ fn quit_dialog_opens_without_an_opacity_fade_over_the_scrim(cx: &mut TestAppCont
             .is_some_and(|node| node.disabled() != Some(true))
     });
     let surfaces = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
-        let flyout = gpui_kit::Background::from(cx.theme().popover);
+        let dialog_surface = gpui_kit::Background::from(crate::theme::dialog_visuals(cx).surface);
         let scrim = gpui_kit::Background::from(cx.theme().overlay);
         let quads = window.painted_quads();
         (
             quads
                 .iter()
-                .filter(|quad| quad.background == flyout)
+                .filter(|quad| quad.background == dialog_surface)
                 .count(),
             quads.iter().filter(|quad| quad.background == scrim).count(),
         )
@@ -793,10 +795,104 @@ fn quit_dialog_opens_without_an_opacity_fade_over_the_scrim(cx: &mut TestAppCont
         let open = surfaces(window, cx);
         assert!(
             open.0 > closed.0 && open.1 > closed.1,
-            "the first dialog frame paints the opaque flyout surface and the scrim at full strength: {closed:?} -> {open:?}"
+            "the first dialog frame paints the dialog surface and the scrim at full strength: {closed:?} -> {open:?}"
+        );
+        // 居中几何与无障碍标签检查。
+        let viewport = window.viewport_size();
+        let surface_bounds = window.find("surface").bounds();
+        assert!(
+            (surface_bounds.center().x - viewport.width / 2.).abs() <= px(1.),
+            "quit dialog must center horizontally: surface={surface_bounds:?}, viewport={viewport:?}"
+        );
+        assert!(
+            (surface_bounds.center().y - viewport.height / 2.).abs() <= px(1.),
+            "quit dialog must center vertically: surface={surface_bounds:?}, viewport={viewport:?}"
+        );
+        let cancel_bounds = window.find("cancel").bounds();
+        let ok_bounds = window.find("ok").bounds();
+        assert!(
+            cancel_bounds.right() <= ok_bounds.left(),
+            "Cancel and Quit buttons must not overlap: cancel={cancel_bounds:?}, ok={ok_bounds:?}"
+        );
+        assert!(
+            surface_bounds.contains(&cancel_bounds.center())
+                && surface_bounds.contains(&ok_bounds.center()),
+            "buttons must sit inside the dialog surface"
+        );
+        assert!(
+            window
+                .find("quit-dialog-title")
+                .label()
+                .is_some_and(|label| !label.is_empty()),
+            "quit dialog title must expose an accessible label"
+        );
+        assert!(
+            window
+                .find("quit-dialog-description")
+                .label()
+                .is_some_and(|label| !label.is_empty()),
+            "quit dialog description must expose an accessible description"
         );
         window.remove_window();
     })
     .unwrap();
+    owner.shutdown();
+}
+
+#[gpui_kit::test]
+fn quit_dialog_centers_across_viewports_and_scales_with_ui_typography(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (_root, source) = fixture();
+    let owner = RuntimeOwner::new().unwrap();
+    for (viewport_size, ui_size) in [
+        (size(px(1280.), px(800.)), 14u8),
+        (size(px(960.), px(640.)), 18u8),
+    ] {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (handle, _shell) = crate::test_window::open_sized(cx, viewport_size, |window, cx| {
+            cx.new(|cx| Shell::new(Services::new(owner.handle(), source.clone()), window, cx))
+        });
+        cx.update_window(handle, |_, window, cx| {
+            let typography = crate::runtime::preferences::TypographyPreferences {
+                ui_font: None,
+                mono_font: None,
+                ui_size,
+                mono_size: 12,
+            };
+            crate::theme::apply_typography(&typography, cx);
+            window.render_frame(cx);
+            window.dispatch_action(Box::new(super::close::Quit), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+            let viewport = window.viewport_size();
+            let surface_bounds = window.find("surface").bounds();
+            assert!(
+                (surface_bounds.center().x - viewport.width / 2.).abs() <= px(1.),
+                "viewport={viewport:?}, ui_size={ui_size}: horizontal center off ({surface_bounds:?})"
+            );
+            assert!(
+                (surface_bounds.center().y - viewport.height / 2.).abs() <= px(1.),
+                "viewport={viewport:?}, ui_size={ui_size}: vertical center off ({surface_bounds:?})"
+            );
+            let cancel_bounds = window.find("cancel").bounds();
+            let ok_bounds = window.find("ok").bounds();
+            assert!(
+                cancel_bounds.right() <= ok_bounds.left()
+                    && surface_bounds.contains(&cancel_bounds.center())
+                    && surface_bounds.contains(&ok_bounds.center()),
+                "viewport={viewport:?}, ui_size={ui_size}: buttons out of bounds ({cancel_bounds:?}, {ok_bounds:?} in {surface_bounds:?})"
+            );
+            window.remove_window();
+        })
+        .unwrap();
+    }
     owner.shutdown();
 }

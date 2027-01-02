@@ -156,6 +156,7 @@ fn native_font(cx: &App) -> gpui_kit::SharedString {
     let names = &cx.global::<FontCatalog>().0;
     #[cfg(target_os = "windows")]
     let candidates = [
+        "Segoe UI Variable Text",
         "Segoe UI Variable",
         "Segoe UI",
         "Microsoft YaHei UI",
@@ -173,9 +174,25 @@ fn native_font(cx: &App) -> gpui_kit::SharedString {
     candidates
         .into_iter()
         .find(|candidate| {
-            names
+            if names
                 .binary_search_by(|name| name.as_str().cmp(candidate))
-                .is_ok()
+                .is_err()
+            {
+                return false;
+            }
+            // 校验 DirectWrite / 平台排版器不会静默替换成衬线或无关字体族。
+            let probe = gpui_kit::font(*candidate);
+            let id = cx.text_system().resolve_font(&probe);
+            cx.text_system()
+                .get_font_for_id(id)
+                .is_none_or(|face| face.family.eq_ignore_ascii_case(candidate))
+        })
+        .or_else(|| {
+            candidates.into_iter().find(|candidate| {
+                names
+                    .binary_search_by(|name| name.as_str().cmp(candidate))
+                    .is_ok()
+            })
         })
         .map(gpui_kit::SharedString::from)
         .unwrap_or_else(|| Theme::global(cx).font_family.clone())
@@ -243,6 +260,7 @@ pub struct Layers {
     pub tip: Tint,
     pub sheet_solid: Tint,
     pub scrim: Tint,
+    pub dialog_surface: Tint,
     pub sheet_edge: Tint,
     pub divider: Tint,
     pub stroke_strong: Tint,
@@ -282,16 +300,10 @@ const LIGHT_SIDEBAR_MUTED: u32 = 0x525252;
 const DARK_WINDOW_BG: u32 = 0x202020;
 const OLED_WINDOW_BG: u32 = 0x000000;
 
-/// Modal scrim: black 0.30 pre-composited onto `window-bg`, opaque in both
-/// chains so the wallpaper never shows behind a dialog (#324 §6).
-fn scrim(window_bg: u32) -> Tint {
-    Tint::new(0x000000, 0.30).over(Tint::solid(window_bg))
-}
-
 impl Layers {
     /// Translucent reference chain: `window-bg → sheet → layer-strong / well /
-    /// control-face / hover / press`, with opaque flyout, tip, sheet-solid and
-    /// scrim.
+    /// control-face / hover / press`, with translucent modal `scrim` +
+    /// `dialog_surface` and always-opaque `flyout`, `tip`, `sheet_solid`.
     pub fn mica(mode: ThemeMode) -> Self {
         if mode.is_dark() {
             Self {
@@ -308,7 +320,8 @@ impl Layers {
                 flyout: Tint::solid(0x2c2c2c),
                 tip: Tint::solid(0x2c2c2c),
                 sheet_solid: Tint::solid(0x2b2b2b),
-                scrim: scrim(DARK_WINDOW_BG),
+                scrim: Tint::new(0x000000, 0.44),
+                dialog_surface: Tint::new(0x242424, 0.92),
                 sheet_edge: Tint::new(0xffffff, 0.08),
                 divider: Tint::new(0xffffff, 0.0837),
                 stroke_strong: Tint::new(0xffffff, 0.14),
@@ -330,7 +343,8 @@ impl Layers {
                 flyout: Tint::solid(0xfcfcfc),
                 tip: Tint::solid(0xfcfcfc),
                 sheet_solid: Tint::solid(0xffffff),
-                scrim: scrim(LIGHT_WINDOW_BG),
+                scrim: Tint::new(0x000000, 0.22),
+                dialog_surface: Tint::new(0xffffff, 0.94),
                 sheet_edge: Tint::new(0x000000, 0.08),
                 divider: Tint::new(0x000000, 0.08),
                 stroke_strong: Tint::new(0x000000, 0.14),
@@ -357,6 +371,7 @@ impl Layers {
             tip: Tint::solid(0x1a1a1a),
             sheet_solid: Tint::solid(0x0f0f0f),
             scrim: Tint::solid(0x000000),
+            dialog_surface: Tint::solid(0x1a1a1a),
             sheet_edge: Tint::solid(0x262626),
             divider: Tint::solid(0x1f1f1f),
             stroke_strong: Tint::solid(0x333333),
@@ -367,11 +382,13 @@ impl Layers {
     /// The same chain with every translucent layer pre-composited onto its
     /// parent: `window-bg ← sheet ← {layer-strong, well, card-bg, card-hover,
     /// control-face, hover, nav-selection, press, sheet-edge, divider,
-    /// stroke-strong}`, and `control-face ← control-edge`.
+    /// stroke-strong}`, `control-face ← control-edge`, `window-bg ← scrim`, and
+    /// opaque `flyout` for `dialog-surface`.
     pub fn opaque(self) -> Self {
         let window_bg = Tint::solid(self.window_bg.rgb);
         let sheet = self.sheet.over(window_bg);
         let control_face = self.control_face.over(sheet);
+        let flyout = self.flyout.over(sheet);
         Self {
             window_bg,
             sheet,
@@ -383,10 +400,11 @@ impl Layers {
             hover: self.hover.over(sheet),
             nav_selection: self.nav_selection.over(sheet),
             press: self.press.over(sheet),
-            flyout: self.flyout.over(sheet),
+            flyout,
             tip: self.tip.over(sheet),
             sheet_solid: self.sheet_solid.over(sheet),
             scrim: self.scrim.over(window_bg),
+            dialog_surface: flyout,
             sheet_edge: self.sheet_edge.over(sheet),
             divider: self.divider.over(sheet),
             stroke_strong: self.stroke_strong.over(sheet),
@@ -413,7 +431,7 @@ impl Layers {
     }
 
     /// Every role, for whole-chain checks.
-    pub fn roles(&self) -> [(&'static str, Tint); 18] {
+    pub fn roles(&self) -> [(&'static str, Tint); 19] {
         [
             ("window-bg", self.window_bg),
             ("sheet", self.sheet),
@@ -429,6 +447,7 @@ impl Layers {
             ("tip", self.tip),
             ("sheet-solid", self.sheet_solid),
             ("scrim", self.scrim),
+            ("dialog-surface", self.dialog_surface),
             ("sheet-edge", self.sheet_edge),
             ("divider", self.divider),
             ("stroke-strong", self.stroke_strong),
@@ -539,6 +558,10 @@ pub struct Palette {
     pub success: u32,
     pub warning: u32,
     pub danger: u32,
+    pub danger_fill: u32,
+    pub danger_hover: u32,
+    pub danger_active: u32,
+    pub on_danger: u32,
     pub info: u32,
 }
 
@@ -587,6 +610,10 @@ pub fn palette_for(scheme: ColorScheme, accent: accent::AccentPalette) -> Palett
             success: 0x86efac,
             warning: 0xfcd34d,
             danger: 0xfca5a5,
+            danger_fill: 0xc81e1e,
+            danger_hover: 0xb91c1c,
+            danger_active: 0x991b1b,
+            on_danger: 0xffffff,
             info: 0x6fd6e6,
         },
         ColorScheme::Dark => Palette {
@@ -607,6 +634,10 @@ pub fn palette_for(scheme: ColorScheme, accent: accent::AccentPalette) -> Palett
             success: 0x86efac,
             warning: 0xfcd34d,
             danger: 0xfca5a5,
+            danger_fill: 0xc81e1e,
+            danger_hover: 0xb91c1c,
+            danger_active: 0x991b1b,
+            on_danger: 0xffffff,
             info: 0x6fd6e6,
         },
         ColorScheme::Light => Palette {
@@ -627,6 +658,10 @@ pub fn palette_for(scheme: ColorScheme, accent: accent::AccentPalette) -> Palett
             success: 0x166534,
             warning: 0x92400e,
             danger: 0xb91c1c,
+            danger_fill: 0xb91c1c,
+            danger_hover: 0x991b1b,
+            danger_active: 0x7f1d1d,
+            on_danger: 0xffffff,
             info: 0x0e6d7a,
         },
     }
@@ -1005,6 +1040,164 @@ pub fn modal_shadow(cx: &App) -> Vec<gpui_kit::BoxShadow> {
     ]
 }
 
+/// Layered frosted-glass surface roles for modal dialogs (DESIGN.md Elevation & Depth).
+///
+/// Over translucent material plans (`Mica`, `MicaAlt`, `Acrylic`, `Vibrancy`) the
+/// surface uses a high-legibility tinted wash plus a subtle `1px` inner top rim
+/// highlight; under opaque plans and OLED pure black every surface flattens to
+/// `alpha == 1.0` with no translucent catch-light.
+#[derive(Clone, Copy, Debug)]
+pub struct DialogVisuals {
+    pub surface: Hsla,
+    pub border: Hsla,
+    pub top_highlight: Option<Hsla>,
+    pub icon_fill: Hsla,
+    pub icon_border: Hsla,
+    pub icon_ink: Hsla,
+    pub cancel_bg: Hsla,
+    pub cancel_hover: Hsla,
+    pub cancel_active: Hsla,
+    pub cancel_border: Hsla,
+}
+
+/// Canonical secondary cancel-button border rgb values (gated `>= 3.0:1` across
+/// every dialog surface host while avoiding stark wireframe glare in dark/OLED).
+const fn dialog_cancel_border_rgb(scheme: ColorScheme) -> u32 {
+    match scheme {
+        ColorScheme::Light => 0x767676,
+        ColorScheme::Dark => 0x7a7a7a,
+        ColorScheme::Oled => 0x6e6e6e,
+    }
+}
+
+/// Modal dialog visual tokens for the active color scheme and material plan.
+pub fn dialog_visuals(cx: &App) -> DialogVisuals {
+    let scheme = color_scheme(cx);
+    let plan = installed_plan(cx);
+    let l = Layers::for_scheme(scheme, plan);
+    let translucent = !scheme.is_oled() && plan.uses_translucent_tokens();
+    let mode = scheme.theme_mode();
+    let border = if scheme.is_oled() {
+        Tint::solid(0x3d3d3d).color()
+    } else {
+        l.stroke_strong.color()
+    };
+    let top_highlight = if translucent {
+        let alpha = if scheme.is_dark() { 0.14 } else { 0.85 };
+        Some(Tint::new(0xffffff, alpha).color())
+    } else {
+        None
+    };
+    let (icon_fill, icon_border, icon_ink) = if scheme.is_oled() {
+        let base = Tint::solid(l.dialog_surface.rgb);
+        let ink = palette_for(
+            ColorScheme::Oled,
+            accent::preset_palette(AccentPreset::Default, true),
+        )
+        .danger;
+        (
+            Tint::new(ink, 0.14).over(base).color(),
+            Tint::new(ink, 0.28).over(base).color(),
+            Hsla::from(rgb(ink)),
+        )
+    } else if translucent {
+        let ink = palette(mode).danger;
+        let (fill_alpha, edge_alpha) = if scheme.is_dark() {
+            (0.14, 0.28)
+        } else {
+            (0.10, 0.22)
+        };
+        (
+            Tint::new(ink, fill_alpha).color(),
+            Tint::new(ink, edge_alpha).color(),
+            Hsla::from(rgb(ink)),
+        )
+    } else {
+        let tone = tone_colors(Tone::Danger, mode);
+        (tone.fill, tone.edge, tone.ink)
+    };
+    let (cancel_bg, cancel_hover, cancel_active) = match (scheme, translucent) {
+        (ColorScheme::Light, true) => (
+            Tint::new(0x000000, 0.03).color(),
+            Tint::new(0x000000, 0.06).color(),
+            Tint::new(0x000000, 0.10).color(),
+        ),
+        (ColorScheme::Light, false) => (
+            Tint::solid(0xf4f4f5).color(),
+            Tint::solid(0xe9eaec).color(),
+            Tint::solid(0xdfe1e5).color(),
+        ),
+        (ColorScheme::Dark, true) => (
+            Tint::new(0xffffff, 0.06).color(),
+            Tint::new(0xffffff, 0.11).color(),
+            Tint::new(0xffffff, 0.16).color(),
+        ),
+        (ColorScheme::Dark, false) => (
+            Tint::solid(0x363636).color(),
+            Tint::solid(0x404040).color(),
+            Tint::solid(0x4a4a4a).color(),
+        ),
+        (ColorScheme::Oled, _) => (
+            Tint::solid(0x242424).color(),
+            Tint::solid(0x2e2e2e).color(),
+            Tint::solid(0x383838).color(),
+        ),
+    };
+    DialogVisuals {
+        surface: l.dialog_surface.color(),
+        border,
+        top_highlight,
+        icon_fill,
+        icon_border,
+        icon_ink,
+        cancel_bg,
+        cancel_hover,
+        cancel_active,
+        cancel_border: Tint::solid(dialog_cancel_border_rgb(scheme)).color(),
+    }
+}
+
+/// Compact two-layer modal dialog shadow tuned to avoid 8-bit Mach banding
+/// over light scrims and avoid bleeding through translucent card fills.
+pub fn dialog_shadows(cx: &App) -> Vec<gpui_kit::BoxShadow> {
+    let scheme = color_scheme(cx);
+    if scheme.is_oled() {
+        return Vec::new();
+    }
+    let (near, far) = if scheme.is_dark() {
+        (0.38, 0.22)
+    } else {
+        (0.16, 0.08)
+    };
+    let mut shadows = vec![
+        gpui_kit::BoxShadow {
+            color: Tint::new(0x000000, near).color(),
+            offset: gpui_kit::point(px(0.), px(6.)),
+            blur_radius: px(14.),
+            spread_radius: px(-2.),
+            inset: false,
+        },
+        gpui_kit::BoxShadow {
+            color: Tint::new(0x000000, far).color(),
+            offset: gpui_kit::point(px(0.), px(1.)),
+            blur_radius: px(4.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ];
+    if let Some(highlight) = dialog_visuals(cx).top_highlight {
+        // 向下偏移 2px 以避开 1px 外描边，在框内顶部形成柔和微高光。
+        shadows.push(gpui_kit::BoxShadow {
+            color: highlight,
+            offset: gpui_kit::point(px(0.), px(2.)),
+            blur_radius: px(0.5),
+            spread_radius: px(0.),
+            inset: true,
+        });
+    }
+    shadows
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Preference {
     #[default]
@@ -1227,10 +1420,17 @@ fn apply_palette(cx: &mut App) {
         c.button_secondary_foreground = color(p.text);
         c.button_secondary_hover = l.hover.color();
         c.button_secondary_active = l.press.color();
+        c.button_danger = color(p.danger_fill);
+        c.button_danger_foreground = color(p.on_danger);
+        c.button_danger_hover = color(p.danger_hover);
+        c.button_danger_active = color(p.danger_active);
         c.link = color(resolved.palette.text);
         c.link_hover = color(p.primary_hover);
         c.link_active = color(p.primary_active);
         c.danger = color(p.danger);
+        c.danger_foreground = color(p.on_danger);
+        c.danger_hover = color(p.danger_hover);
+        c.danger_active = color(p.danger_active);
         c.success = color(p.success);
         c.warning = color(p.warning);
         c.info = color(p.info);
@@ -1428,7 +1628,7 @@ mod tests {
                     );
                 }
             }
-            // 半透明链：sheet 与中性层半透明；底、阅读面、弹层、tooltip 与模态遮罩始终不透明。
+            // 半透明链：sheet、中性层及模态遮罩/毛玻璃弹窗面半透明；底、阅读面、弹层菜单与 tooltip 始终不透明。
             for translucent in [
                 mica.sheet,
                 mica.layer_strong,
@@ -1436,16 +1636,12 @@ mod tests {
                 mica.control_face,
                 mica.hover,
                 mica.press,
+                mica.scrim,
+                mica.dialog_surface,
             ] {
                 assert!(translucent.alpha < 1., "{mode:?}: {translucent:?}");
             }
-            for solid in [
-                mica.window_bg,
-                mica.sheet_solid,
-                mica.flyout,
-                mica.tip,
-                mica.scrim,
-            ] {
+            for solid in [mica.window_bg, mica.sheet_solid, mica.flyout, mica.tip] {
                 assert!(solid.is_opaque(), "{mode:?}: {solid:?}");
             }
             assert_eq!(Layers::for_plan(mode, MaterialPlan::Mica), mica);
@@ -1453,15 +1649,111 @@ mod tests {
         }
     }
 
-    /// #324 §6：对话框背后为不透明 `scrim`。两条链都是黑 0.30 预合成到 window-bg
-    /// 的同一实色（参照值独立来自 DESIGN.md：#AAAAAA / #161616）。
+    /// 模态遮罩与分层毛玻璃弹窗面在半透明材质下通透可见，在不透明/OLED 链严格
+    /// `alpha == 1.0`，并在最差底色（纯黑/纯白与 6 组材质样本）上通过 WCAG AA 门禁。
     #[test]
-    fn scrim_is_the_same_opaque_window_bg_blend_under_both_materials() {
-        for (mode, expected) in [(ThemeMode::Light, 0xaaaaaa), (ThemeMode::Dark, 0x161616)] {
-            for plan in [MaterialPlan::Mica, MaterialPlan::Opaque] {
-                let scrim = Layers::for_plan(mode, plan).scrim;
-                assert_eq!(scrim.alpha, 1., "{mode:?} {plan:?} scrim must be opaque");
-                assert_eq!(scrim.rgb, expected, "{mode:?} {plan:?}");
+    fn modal_scrim_dialog_surface_and_danger_button_hold_material_and_contrast_gates() {
+        for (scheme, mode, expected_opaque_scrim) in [
+            (ColorScheme::Light, ThemeMode::Light, 0xbebebe),
+            (ColorScheme::Dark, ThemeMode::Dark, 0x121212),
+            (ColorScheme::Oled, ThemeMode::Dark, 0x000000),
+        ] {
+            let p = palette_for(
+                scheme,
+                accent::preset_palette(AccentPreset::Default, scheme.is_dark()),
+            );
+            // 危险红主按钮三态对比度 ≥ 4.5:1。
+            for (state, bg) in [
+                ("danger_fill", p.danger_fill),
+                ("danger_hover", p.danger_hover),
+                ("danger_active", p.danger_active),
+            ] {
+                let ratio = contrast(channels(p.on_danger), channels(bg));
+                assert!(
+                    ratio >= 4.5,
+                    "{scheme:?} {state}: #{:06x} on #{bg:06x} = {ratio:.3} < 4.5",
+                    p.on_danger
+                );
+            }
+
+            for plan in [
+                MaterialPlan::Mica,
+                MaterialPlan::MicaAlt,
+                MaterialPlan::Acrylic,
+                MaterialPlan::Vibrancy,
+                MaterialPlan::Opaque,
+            ] {
+                let l = Layers::for_scheme(scheme, plan);
+                let expect_translucent = !scheme.is_oled() && plan.uses_translucent_tokens();
+                if expect_translucent {
+                    assert!(l.scrim.alpha < 1., "{scheme:?} {plan:?} scrim translucent");
+                    assert!(
+                        l.dialog_surface.alpha < 1.,
+                        "{scheme:?} {plan:?} dialog_surface translucent"
+                    );
+                } else {
+                    assert_eq!(l.scrim.alpha, 1., "{scheme:?} {plan:?} scrim opaque");
+                    assert_eq!(
+                        l.scrim.rgb, expected_opaque_scrim,
+                        "{scheme:?} {plan:?} opaque scrim rgb"
+                    );
+                    assert_eq!(
+                        l.dialog_surface.alpha, 1.,
+                        "{scheme:?} {plan:?} dialog_surface opaque"
+                    );
+                    assert_eq!(
+                        l.dialog_surface.rgb, l.flyout.rgb,
+                        "{scheme:?} {plan:?} opaque dialog falls back to flyout"
+                    );
+                }
+
+                // 最差底色（纯黑、纯白与全部系统材质样本）经 scrim → dialog_surface 叠加后复查文字、控件边与焦点环。
+                let mut backings: Vec<(&str, u32)> = vec![("black", 0x000000), ("white", 0xffffff)];
+                for (name, rgb_val) in material_samples(mode) {
+                    backings.push((name, rgb_val));
+                }
+                let dialog_hosts: Vec<(&str, Rgb)> = backings
+                    .iter()
+                    .map(|(name, bg)| {
+                        let base = channels(*bg);
+                        let scrimmed = composite(base, tint(l.scrim));
+                        let surface = composite(scrimmed, tint(l.dialog_surface));
+                        (*name, surface)
+                    })
+                    .collect();
+                for (role, ink) in [
+                    ("text", p.text),
+                    ("secondary_text", p.secondary_text),
+                    ("muted", p.muted),
+                    ("danger", p.danger),
+                ] {
+                    assert_min(
+                        &format!("{scheme:?} {plan:?} dialog {role}"),
+                        ink,
+                        &dialog_hosts,
+                        4.5,
+                    );
+                }
+                assert_min(
+                    &format!("{scheme:?} {plan:?} dialog focus"),
+                    p.focus,
+                    &dialog_hosts,
+                    3.,
+                );
+                for (name, host) in &dialog_hosts {
+                    let edge = composite(*host, tint(l.control_edge));
+                    let ratio = contrast(edge, *host);
+                    assert!(
+                        ratio >= 3.,
+                        "{scheme:?} {plan:?} dialog control-edge on {name}: {ratio:.3} < 3.0"
+                    );
+                    let cancel_border = channels(dialog_cancel_border_rgb(scheme));
+                    let cancel_ratio = contrast(cancel_border, *host);
+                    assert!(
+                        cancel_ratio >= 3.,
+                        "{scheme:?} {plan:?} dialog cancel_border on {name}: {cancel_ratio:.3} < 3.0"
+                    );
+                }
             }
         }
     }
@@ -1939,6 +2231,10 @@ mod tests {
                             "{label}: neutral sidebar fills stay translucent over Mica: {alphas:?}"
                         );
                         assert!(tabs.background.a < 1., "{label}: well is a tint");
+                        assert!(
+                            kit.overlay.a < 1.,
+                            "{label}: modal overlay stays translucent"
+                        );
                     } else {
                         assert_eq!(alphas, [1.; 3], "{label}: opaque() chain");
                         assert_eq!(tabs.background.a, 1., "{label}: opaque() chain");

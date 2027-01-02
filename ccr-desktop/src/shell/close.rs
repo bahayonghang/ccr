@@ -1,12 +1,17 @@
 //! Main-window close guard. Cleanup remains owned by the app's quit/final join.
 use crate::locales::text;
+use crate::shell::semantics::{self, NamedText};
+use crate::theme;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::TestSupportExt;
 use gpui_kit::component::{
-    ActiveTheme, WindowExt,
-    button::{Button, ButtonVariants},
+    ActiveTheme, Icon, WindowExt,
+    button::{Button, ButtonCustomVariant, ButtonVariants},
     dialog::{Cancel, Confirm, DialogClose, DialogEntrance, DialogFooter},
 };
 use gpui_kit::{
-    App, AppContext, InteractiveElement, KeyBinding, ParentElement, Styled, Window, div,
+    App, AppContext, FontWeight, InteractiveElement, KeyBinding, ParentElement, Role,
+    StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use std::{cell::Cell, rc::Rc};
 
@@ -99,35 +104,139 @@ impl CloseGuard {
             let finish = finish.clone();
             let accepted = finishing.clone();
             let finishing = finishing.clone();
+            let title_text = text(cx, "Quit CCR?", "退出 CCR？");
+            let description_text = text(
+                cx,
+                "Unsaved changes will be lost. The app will request cancellation of running tasks and wait for them to finish.",
+                "未保存的更改将丢失。退出时会请求取消运行中的任务，并等待它们结束。",
+            );
+            let visuals = theme::dialog_visuals(cx);
+            let cancel_variant = ButtonCustomVariant::new(cx)
+                .color(visuals.cancel_bg)
+                .foreground(cx.theme().foreground)
+                .hover(visuals.cancel_hover)
+                .active(visuals.cancel_active);
+            let cancel_button = semantics::button(
+                Button::new("cancel")
+                    .label(text(cx, "Keep working", "继续使用"))
+                    .custom(cancel_variant),
+                false,
+                false,
+                cx,
+            )
+            .h(px(36.))
+            .min_w(px(96.))
+            .px(px(18.))
+            .bg(visuals.cancel_bg)
+            .text_color(cx.theme().foreground)
+            .border_1()
+            .border_color(visuals.cancel_border)
+            .text_size(theme::text_size(theme::BODY_SIZE))
+            .font_weight(FontWeight::NORMAL);
+            let quit_button = semantics::button(
+                Button::new("ok")
+                    .label(text(cx, "Quit", "退出"))
+                    .danger()
+                    .track_focus(&quit_focus)
+                    .on_click(move |_, window, cx| {
+                        window.focus(&clicked, cx);
+                        clicked.dispatch_action(&Confirm { secondary: false }, window, cx);
+                    }),
+                false,
+                false,
+                cx,
+            )
+            .h(px(36.))
+            .min_w(px(88.))
+            .px(px(20.))
+            .text_size(theme::text_size(theme::BODY_SIZE))
+            .font_weight(FontWeight::SEMIBOLD);
             dialog
-                .title(text(cx, "Quit CCR?", "退出 CCR？"))
-                .description(text(
-                    cx,
-                    "Unsaved changes will be lost. The app will request cancellation of running tasks and wait for them to finish.",
-                    "未保存的更改将丢失。退出时会请求取消运行中的任务，并等待它们结束。",
-                ))
+                .centered()
+                .width(px(464.))
+                .p(px(24.))
+                .relative()
+                .font(theme::body_font(cx))
+                .bg(visuals.surface)
+                .border_1()
+                .border_color(visuals.border)
+                .rounded(px(theme::PANEL_RADIUS))
+                .shadow(theme::dialog_shadows(cx))
+                .content(move |content, _, cx| {
+                    content.gap(px(0.)).child(
+                        div()
+                            .id("quit-dialog-header")
+                            .test_support()
+                            .role(Role::Group)
+                            .aria_label(title_text)
+                            .aria_description(description_text)
+                            .flex()
+                            .items_start()
+                            .gap(px(16.))
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .mt(px(2.))
+                                    .size(px(36.))
+                                    .rounded(px(theme::INPUT_RADIUS))
+                                    .bg(visuals.icon_fill)
+                                    .border_1()
+                                    .border_color(visuals.icon_border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::LogOut)
+                                            .size(px(18.))
+                                            .text_color(visuals.icon_ink),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .id("quit-dialog-title")
+                                            .test_support()
+                                            .role(Role::Heading)
+                                            .aria_label(title_text)
+                                            .aria_value(title_text)
+                                            .text_size(theme::text_size(18.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .line_height(relative(1.3))
+                                            .text_color(cx.theme().foreground)
+                                            .child(title_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("quit-dialog-description")
+                                            .test_support()
+                                            .named_text(description_text)
+                                            .text_size(theme::text_size(theme::BODY_SIZE))
+                                            .font_weight(FontWeight::NORMAL)
+                                            .line_height(relative(1.55))
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child(description_text),
+                                    ),
+                            ),
+                    )
+                })
                 .footer(
                     DialogFooter::new()
-                        .child(div().key_context("CcrQuitCancel").child(
-                            DialogClose::new().child(
-                                Button::new("cancel")
-                                    .label(text(cx, "Keep working", "继续使用")),
-                            ),
-                        ))
-                        // Kit 的按钮自行消费 Enter；不能只靠父元素接收冒泡的鼠标点击。
+                        .gap(px(12.))
                         .child(
-                            Button::new("ok")
-                                .label(text(cx, "Quit", "退出"))
-                                .primary()
-                                .track_focus(&quit_focus)
-                                .on_click(move |_, window, cx| {
-                                    window.focus(&clicked, cx);
-                                    clicked.dispatch_action(&Confirm { secondary: false }, window, cx);
-                                }),
-                        ),
+                            div()
+                                .key_context("CcrQuitCancel")
+                                .child(DialogClose::new().child(cancel_button)),
+                        )
+                        // Kit 的按钮自行消费 Enter；不能只靠父元素接收冒泡的鼠标点击。
+                        .child(quit_button),
                 )
-                .bg(cx.theme().popover)
-                // 保留 Kit 对话框阴影与 scrim；不做整面透明度淡入淡出（默认 SlideDown 固定 250ms）。
+                // 不做整面透明度淡入淡出（默认 SlideDown 固定 250ms）。
                 .entrance(DialogEntrance::None)
                 .on_ok(move |_, window, cx| {
                     // A generic Enter can arrive while the modal root still has

@@ -29,7 +29,8 @@ colors:
   # Fluent 中性层（系统背景材质路线）：8 位十六进制末两位为 alpha，精确 alpha 以 `src/theme.rs` 为准。
   # Mica 参照链为 window-bg → sheet → layer-strong / card-bg / well / control-face / hover / press；侧栏行直接叠在 window-bg 上，Acrylic / Vibrancy 下叠在 sheet 上。
   # opaque() 把每个半透明层预合成到父层（window-bg ← sheet ← 其余），每个面 alpha == 1。
-  # scrim 例外：两条链都是黑 0.30 预合成到 window-bg 的实色（Mica 上模态背后不透出壁纸）。
+  # 模态遮罩（scrim）与分层毛玻璃弹窗面（dialog-surface）：半透明材质链保持通透磨砂层次并透出底层工作区与系统材质；
+  # opaque() 与 OLED 链无条件预合成为 alpha == 1.0 实色（高对比度 / 减弱透明度 / OLED 纯黑 / 实色模式零透传）。
   window-bg: "#F3F3F3"
   sheet: "#FFFFFF80"
   layer-strong: "#FFFFFFC7"
@@ -40,7 +41,8 @@ colors:
   flyout: "#FCFCFC"
   tip: "#FCFCFC"
   sheet-solid: "#FFFFFF"
-  scrim: "#AAAAAA"
+  scrim: "#00000038"
+  dialog-surface: "#FFFFFFF0"
   sheet-edge: "#00000014"
   stroke-strong: "#00000024"
   control-edge: "#00000072"
@@ -54,7 +56,8 @@ colors:
   flyout-dark: "#2C2C2C"
   tip-dark: "#2C2C2C"
   sheet-solid-dark: "#2B2B2B"
-  scrim-dark: "#161616"
+  scrim-dark: "#00000070"
+  dialog-surface-dark: "#242424EB"
   sheet-edge-dark: "#FFFFFF14"
   stroke-strong-dark: "#FFFFFF24"
   control-edge-dark: "#FFFFFF8B"
@@ -84,6 +87,7 @@ colors:
   tip-oled: "#1A1A1A"
   sheet-solid-oled: "#0F0F0F"
   scrim-oled: "#000000"
+  dialog-surface-oled: "#1A1A1A"
   sheet-edge-oled: "#262626"
   divider-oled: "#1F1F1F"
   stroke-strong-oled: "#333333"
@@ -195,8 +199,9 @@ spacing:
 | `control-face` | 白 0.70 | 白 0.06 | 次要按钮等控件面 |
 | `hover` / `press` | 黑 0.04 / 0.06 | 白 0.06 / 0.09 | 中性悬停与按下 |
 | `sheet-solid` | #FFFFFF | #2B2B2B | 不透明阅读面：表格、列表、输入、代码 / 日志、图表绘图区 |
-| `flyout` / `tip` | #FCFCFC | #2C2C2C | 不透明菜单、下拉与 tooltip 面 |
-| `scrim` | #AAAAAA（黑 0.30 预合成到 window-bg） | #161616（同上） | 模态遮罩；两条链都不透明，Mica 下模态背后不透出壁纸 |
+| `flyout` / `tip` | #FCFCFC | #2C2C2C | 不透明菜单、下拉与 tooltip 面（始终实色、无阴影） |
+| `scrim` | 黑 0.22（实色链预合成到 `window-bg`） | 黑 0.44（同上） | 模态遮罩：半透明材质链透出底层工作区与系统材质，不透明 / OLED 链退回 `alpha == 1.0` 实色 |
+| `dialog-surface` | 白 0.94（实色链退回 `flyout`） | #242424 0.92（同上） | 模态对话框分层毛玻璃面：配 `1px stroke-strong` 与半透明态内部 `1px` 顶部高光线，最差底色下正文/次要文字仍 ≥ 4.5:1 且无阴影透底 |
 | `sheet-edge` / `stroke-strong` | 黑 0.08 / 0.14 | 白 0.08 / 0.14 | 装饰细线（内容区与面板 / 菜单描边），不适用 3:1 |
 | `control-edge` | 黑 0.4458 | 白 0.5442 | 控件边界（Fluent ControlStrongStroke），≥3:1（OLED `#8A8A8A`） |
 | `card-bg` / `card-hover` | 白 0.70 / 白 0.85 | 白 0.0512 / 白 0.0837 | 64px 设置卡片、展开卡与运行概览面板的底面；`card-hover` 只用于可交互的设置卡（OLED `#161616` / `#1E1E1E`） |
@@ -204,9 +209,9 @@ spacing:
 | `nav-selection` | 黑 0.042 | 白 0.075 | 主侧栏与设置侧栏 6px 圆角中性选区底（配 3px 左侧强调竖条；OLED `#1F1F1F`）。主侧栏的父层是 `window-bg`（Acrylic 与 Vibrancy 下是 `sheet`），设置侧栏的父层是 `sheet` |
 | `sidebar-muted` | #525252 | 同 `text-muted` | 主侧栏的分组标题、版本号、工作台状态与设置摘要 |
 
-六组 token 链：`{Light, Dark} × {半透明参照链, opaque()}` 加上 `OLED Pure Black`（参照链与 `opaque()` 均为全实色 `alpha == 1.0`，地面 `#000000`，阶梯中性层 `#0B0B0B / #121212 / #161616 / #1E1E1E / #1F1F1F / #262626`，阅读面 `#0F0F0F`，弹层 `#1A1A1A`，控件边 `#8A8A8A`，正文 `#F5F5F5`，辅助 `#ADADAD`）。半透明参照链按 `window-bg → sheet → layer-strong / card-bg / well / control-face / hover / press / nav-selection` 合成；`opaque()` 把每个半透明层预合成到父层，产出每个面 `alpha == 1.0` 的同一套颜色。主侧栏没有面层，悬停、按下与选区在不透明链上改为预合成到 `window-bg`（选中：浅 `#E9E9E9`、深 `#313131`）。`scrim` 在浅/深两条链都是黑 0.30 预合成到 `window-bg` 的实色（OLED 为 `#000000`），模态背后不透出壁纸。
+六组 token 链：`{Light, Dark} × {半透明参照链, opaque()}` 加上 `OLED Pure Black`（参照链与 `opaque()` 均为全实色 `alpha == 1.0`，地面 `#000000`，阶梯中性层 `#0B0B0B / #121212 / #161616 / #1E1E1E / #1F1F1F / #262626`，阅读面 `#0F0F0F`，弹层 `#1A1A1A`，控件边 `#8A8A8A`，正文 `#F5F5F5`，辅助 `#ADADAD`）。半透明参照链按 `window-bg → sheet → layer-strong / card-bg / well / control-face / hover / press / nav-selection` 合成；`opaque()` 把每个半透明层预合成到父层，产出每个面 `alpha == 1.0` 的同一套颜色。主侧栏没有面层，悬停、按下与选区在不透明链上改为预合成到 `window-bg`（选中：浅 `#E9E9E9`、深 `#313131`）。`scrim` 与 `dialog-surface` 在半透明材质链保持通透磨砂暗化遮罩与高可读性分层毛玻璃面，在 `opaque()` 与 `OLED` 链严格预合成为 `alpha == 1.0` 实色（OLED 遮罩为 `#000000`，对话框退回 `#1A1A1A`），确保高对比度、减弱透明度与 OLED 模式下零透传。
 
-对比度门禁（`src/theme.rs` 单测）覆盖全部 **6 组色彩链 × 6 组精选强调色预设**：正文、次要正文、占位与禁用标签（muted）、主色文字（`accent-text`）、主操作（`on-accent` 落在 `accent / hover / active` 上）、输出与状态文字 `≥ 4.5:1`；`control-edge`、焦点环与 `3px` 左侧强调指示条 `≥ 3.0:1`；装饰细线豁免；断言不透明链与 OLED 链全部 `alpha == 1.0`、图表绘图区（`sheet-solid`）始终不透明；另覆盖系统强调色守卫对合格候选的放行与对低对比度候选（如 `#F38064`、`#0078D4`）的拒绝回退。
+对比度门禁（`src/theme.rs` 单测）覆盖全部 **6 组色彩链 × 6 组精选强调色预设**：正文、次要正文、占位与禁用标签（muted）、主色文字（`accent-text`）、主操作（`on-accent` 落在 `accent / hover / active` 上）、危险红主按钮（`on-danger` 落在 `danger_fill / hover / active` 上，Light `#B91C1C` / Dark & OLED `#C81E1E` 配 `#FFFFFF`）、模态毛玻璃面（`dialog-surface` 叠加最差纯黑/纯白与 6 组系统材质样本后的 `text` / `muted`）、输出与状态文字 `≥ 4.5:1`；`control-edge`、焦点环与 `3px` 左侧强调指示条 `≥ 3.0:1`；装饰细线豁免；断言不透明链与 OLED 链全部 `alpha == 1.0`、图表绘图区（`sheet-solid`）始终不透明；另覆盖系统强调色守卫对合格候选的放行与对低对比度候选（如 `#F38064`、`#0078D4`）的拒绝回退。
 
 **系统材质样本（#409）**。固定的 `window-bg` 不能代表半透明窗口，所以侧栏、页头和概览面板还要在下面六个底色上检查。它们是系统材质合成后的结果，不是壁纸原色：
 
@@ -543,14 +548,14 @@ Windows 原生夹具已走查侧栏和平台用量。1280×800 浅色英文与 9
 - **Tooltip**：所有 tooltip 都经过一个共享扁平辅助 `src/shell/flat_tooltip.rs`，它是唯一构造 Kit `Tooltip` 的地方：不透明 `tip` 填充、1px `sheet-edge`、4px 圆角、无阴影，走 GPUI 原生 tooltip 通道（无整面淡入）。不用 Kit 组件的 `.tooltip("…")` 字符串捷径，它在组件内部另建带阴影的 Tooltip。按钮的说明 tooltip 挂在外层包装上，按钮节点本身保留同一句无障碍描述（UIA HelpText 不变）；按钮禁用时说明照常可见。
 - **菜单与下拉**：自绘无阴影弹层（`src/shell/flyout.rs`）：不透明 `flyout`、1px `stroke-strong`、8px 圆角，弹层角色为菜单、选项为菜单项；↑ ↓ Home End 移动，Enter / Space 选择，Escape 关闭，关闭后焦点回到触发控件；点外部关闭。全局设置的界面字体与等宽字体选择（原 Kit `Select`）改为自绘：触发控件保留 ComboBox 角色、名称与当前值；展开后直接键入即筛选（不区分大小写的子串），筛选词为空时 Space 选择高亮项，已有筛选词时 Space 作为空格输入。字体弹层在触发控件下方展开：与触发控件左对齐、同宽，顶边在触发控件底边下 4px，不遮住当前值；超出窗口时贴窗口边缘（留 8px），不翻转方向。当前字体项除半粗字重外，以菜单项的 toggled（勾选）状态暴露给辅助技术（UIA Toggle 模式 ToggleState On，其余项 Off）。侧栏底部的执行环境菜单使用同一弹层外观，左边与切换按钮对齐，底边在按钮顶边上 4px，向上展开，不遮住按钮；与窗口边缘至少留 8px，主机较多时在菜单内滚动。不使用 Kit `.dropdown_menu(`、`.context_menu(`、`PopupMenu`、`Select`、`Combobox`。
 - **通知**：应用不使用 Kit 应用内通知（toast）；“发送系统通知”由操作系统绘制，不属于应用弹层。
-- **模态对话框**：退出确认等 Kit 对话框保留自带阴影，面为不透明 `flyout`，背后是不透明 `scrim` 遮罩（Kit `overlay` 槽；两条链都是黑 0.30 预合成到 `window-bg` 的实色，Mica 下对话框背后不透出侧栏的壁纸色调）；入场与退场使用 `DialogEntrance::None`，不做整面透明度淡入淡出。工作区内的签到业务配置模态弹窗卡片本体保持不透明 `flyout`、1px `stroke-strong`、8px 圆角且无阴影（扁平弹层），背景使用工作区半透明遮罩 `theme::modal_backdrop` 以便保留底层页面上下文，不改动全局 `layers.scrim` / `cx.theme().overlay` 的不透明契约。内容区内联确认区（`AlertDialog` 角色）不是浮层，不投影。
+- **模态对话框**：退出确认等全窗模态对话框垂直与水平居中（`AlertDialog::centered()`，基准宽 `464px`、`12px` 圆角，窄窗自动收窄并保留 `24px` 视口边距），入场与退场固定 `DialogEntrance::None`（不做整面透明度淡入淡出）。在半透明材质计划（Mica / Mica Alt / Acrylic / Vibrancy）下，背后使用通透磨砂遮罩 `scrim`（Kit `overlay` 槽，保留底层工作区与窗口系统材质可见；因上游 GPUI 无元素级 `backdrop-filter: blur`，遮罩不做像素级高斯模糊），对话框本体采用分层毛玻璃面 `dialog-surface`、`1px stroke-strong` 外描边、半透明态框内 `1px` 顶部微高光边与收敛双层柔影（无 8-bit 色带与阴影透底）；在高对比度、减弱透明度、OLED 纯黑及实色模式下，`scrim` 与 `dialog-surface` 均无条件退回 `alpha == 1.0` 实色且关闭内高光。弹窗继承根层 `theme::body_font`（含 CJK `FontFallbacks`），仅用 `400 / 600` 双字重（`style_guard` 禁 `FontWeight::MEDIUM`）：`24px` 内边距、左侧 `36px` 柔底危险语调 Lucide 图标徽章、`18px/600` 标题 + `14px/400 (1.55)` 说明文案（`8px` 间距、不截断），底部右对齐 `36px` 胶囊双按钮——危险红主按钮（「退出」，`≥ 4.5:1`）与中性描边次按钮（「继续使用」，边界 `≥ 3.0:1`、保持默认安全初始焦点）。工作区内的签到业务配置模态弹窗卡片本体保持不透明 `flyout`、1px `stroke-strong`、8px 圆角且无阴影（扁平弹层），背景使用工作区半透明遮罩 `theme::modal_backdrop`。内容区内联确认区（`AlertDialog` 角色）不是浮层，不投影。
 - **样式守卫**：`tests/style_guard.rs` 扫描 `src/**/*.rs`（跳过测试文件与 `#[cfg(test)]` 项），以下情况失败：`Tooltip::new(` 出现在扁平辅助之外；`.tooltip(` 不经扁平辅助；出现 `.dropdown_menu(`、`.context_menu(`、`PopupMenu::`、`Select::new(`、`Combobox::new(`、`push_notification(`（前五个都经 Kit `PopupMenu` / `popover_style` 写死阴影与描边环，`push_notification(` 写死 `toast_shadow` 与整面淡入，来源见 Known Gaps #330 段）；`WindowBackgroundAppearance::` 出现在材质模块（`src/material.rs` 与 `src/material/`）之外。
 
 ## Shapes
 
 主/次按钮均 pill，输入 8px（设置搜索框 6px），列表可选背景 4px，设置卡片与运行概览面板 8px，其内部实色区 4px，其他页面的内容面板 12px，侧栏与内容区 `sheet` 顶角齐平无圆角；窗口本身就是外框，不再有 20px 圆角框架。分段胶囊容器 20px 角（单行即 pill，换行时与内侧 pill 同心），内部选项、平台文字 tab 与筛选 chip 为 pill（选中态使用无投影、无边框的主色调 tonal 填充与主色墨水）；主侧栏与设置侧栏导航行统一为 6px 圆角中性 `nav-selection` 选区 + 3px 左侧圆角强调色指示条（400/600 字重）。形状区分可点与不可点：非交互的状态标签是 4px 角矩形，交互的筛选 chip 是 pill；虚线空态面板 8px。图标使用一个集合，优先 Kit 的 Lucide 资源；品牌独立复用仓库生成的蓝色 CCR mark，不重绘或染色。实际依赖/资源开销在构建时记录。主操作不使用 emoji 图标。
 
-保留克制与柔和控件；数据列表不用 pill 包每一项。只有语义独立的弹层（菜单、下拉与对话框）使用 8px 外角，tooltip 为 4px；弹层都不投影，只有模态对话框保留阴影。
+保留克制与柔和控件；数据列表不用 pill 包每一项。菜单与下拉使用 8px 外角，全窗模态对话框使用 12px 外角，tooltip 为 4px；弹层都不投影，只有模态对话框保留收敛双层阴影。
 
 ## Components
 
@@ -798,6 +803,12 @@ Claude 扩展的同名条目不合并：各来源下照常列出，在条目下�
 5. Significant change 后从真实窗口重新看第一屏：环境是否清楚、状态是否真实、主操作是否明确、是否新增无意义容器。
 
 ## Known Gaps and Native QA
+
+2027-01-02，退出确认弹窗居中、通透磨砂遮罩、分层毛玻璃卡片、字体回退修复与危险红胶囊按钮精修的原生验收。环境：Windows 11、168 DPI（175% 缩放）、隔离夹具目录；同一 Release 构建（SHA-256 `7b6016bf4757…`）；截图仅存本机。
+- **已实测通过**：6 组原生 Release 场景（`1280×800` × 浅色 Mica / 深色 Mica / 浅色 Acrylic / 应用内不透明实色 / OLED 纯黑中文，及 `960×640` 浅色 Mica 英文）`PrintWindow(PW_RENDERFULLCONTENT=2)` 采集与裁剪核验、`DwmGetWindowAttribute` 回读与 `CCR_GPUI_FONT_DIAGNOSTICS=1`（全部解析为 `Segoe UI Variable Text`，中英文均无宋体/衬线回退）。弹窗在宽窄视口均严格居中（`dx = -0.5px`、`dy = -0.5px`），卡片固定 `464px` 宽（`464.0×185.1dp`），中英文正文均自然 2 行均衡换行无拆词与孤词；半透明材质链侧栏区采样 50–134 种颜色可识别底层内容，不透明实色与 OLED 纯黑链严格退回单色（1 色）。Windows UI Automation 树（35 节点）在中英文下均完整暴露弹窗分组（`ControlType.Group`）、标题/说明（`ControlType.Text`）与「继续使用 / Keep working」「退出 / Quit」按钮（`ControlType.Button`）。
+- **独立视觉复核与三轮收敛（v1 → v2 → v3，最终 `PASS`）**：首轮由独立只读视觉复核捕获浅色 28px 宽阴影 8-bit 同心色带、半透明卡片内透出底层阴影核、1px 顶部内高光与外边框重叠、次按钮描边对比度偏低与 OLED 徽章发灰等问题；经两轮收敛（卡片表面抬升至 Light `0.94` / Dark `0.92`、紧致双层阴影 `14px + 4px` 并在 OLED 省略、`offset.y = 2px` 顶部内高光、中性描边次按钮 `#767676 / #7A7A7A / #6E6E6E` 实测 `3.04–4.43:1`、危险红主按钮实测 `6.47:1` 浅色 / `5.74:1` 深色与 OLED、OLED 卡片描边 `#3D3D3D`、宽度由 `432px → 448px → 464px` 消除中文 `任/务，` 拆词与英文 `finish.` 孤词），v3 6/6 场景复核全绿。自动化门禁同步覆盖：`theme::tests`（16/16，含最差黑白与 6 组材质样本对比度）、`close_tests`（8/8，含宽窄视口居中、14/18px 字号缩放与全键盘焦点守卫）、`tests/style_guard.rs`（3/3，已将 `src/shell/close.rs` 纳入 `FontWeight::MEDIUM` 禁令）、`tests/icon_assets.rs`（3/3，`LogOut` 图标嵌入）与 `tests/native_shell.rs`（28/28）。
+- **未验证（不记通过）**：前景交互桌面的真实壁纸合成 `BitBlt` 截屏（本轮 `PrintWindow` 在非激活隔离窗口下采集）；`dark-opaque` 与 `dark-acrylic` 组合的独立原生截图（实色与深色 token 链已由单测与 `light-opaque` / `dark-mica` / `oled-black` 覆盖）；真实切换系统高对比度、系统减弱透明度与系统浅/深模式开关；`100% / 125% / 150% / 200%` 多档 DPI 矩阵（本轮仅实测 `168 DPI / 175%`）；系统读屏器实机语音播报；macOS Vibrancy 与 Linux 原生渲染。
+- **范围外观察（`OUT_OF_SCOPE_NOTED`）**：`960×640` 英文截图底层侧栏 `Commands` 项在 `Settings` 分隔线上方存在既有垂直裁切（非弹窗改动引入）；另外 `src/features/checkin/history_tests.rs` 的 `record_detail_does_not_cache_or_read_another_identity` 在每月 1 日插入 `stamp(3)` 未来日期导致既有断言失败，本次未修改范围外业务测试。
 
 2026-12-23，运行概览与侧栏重构的原生验收（[工单 #421](https://github.com/bahayonghang/ccr/issues/421) · [父规格 #408](https://github.com/bahayonghang/ccr/issues/408)）。环境：Windows 11 build 26300、系统深色、透明效果开启、高对比度关闭；同一个 Release 构建（SHA-256 `2607f5de…`）；合成数据与隔离目录，截图仅存本机。
 - **已实测**：960×640、1280×800、2048×1080 × 深浅主题 × 中英文共 12 张截图，2048×1080 一屏放下全部面板，五个平台图标都正常显示；960×800、1280×640；150% 缩放显示器，以及窗口在 125% 与 150% 显示器之间往返；只有一天有记录、9 个来源、五个平台都有记录、会话归档过期、同步未正常结束五种数据；Mica、Mica Alt、OLED 纯黑、应用内关闭透明效果、Acrylic 配明暗两种背景。壁纸为彩色时，浅色 Mica 侧栏为 `#F9F0F2` 一类的淡色，文字可读。

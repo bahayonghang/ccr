@@ -43,6 +43,7 @@ fn in_theme_module(file: &str) -> bool {
 
 fn in_settings_or_sidebar(file: &str) -> bool {
     file == "src/shell/sidebar.rs"
+        || file == "src/shell/close.rs"
         || file == "src/shell/nav_indicator.rs"
         || file == "src/shell/font_picker.rs"
         || file == "src/shell/settings.rs"
@@ -272,6 +273,7 @@ mod tests {
 "#;
     for path in [
         "src/shell/sidebar.rs",
+        "src/shell/close.rs",
         "src/shell/nav_indicator.rs",
         "src/shell/font_picker.rs",
         "src/shell/settings/appearance.rs",

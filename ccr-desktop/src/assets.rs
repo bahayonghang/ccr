@@ -7,7 +7,7 @@ use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, SharedString};
 
-// 默认包之外、源码里用到的图标：透明效果、设置分页、外观卡与任务页锁定/帮助。
+// 默认包之外、源码里用到的图标：透明效果、设置分页、外观卡、退出弹窗与任务页锁定/帮助。
 gpui_kit::assets::icon_assets!(
     ExtraIcons,
     [
@@ -16,6 +16,7 @@ gpui_kit::assets::icon_assets!(
         Layers,
         LayoutGrid,
         Lock,
+        LogOut,
         Palette,
         RotateCcw,
         Server,
